@@ -1,7 +1,12 @@
 ---
 name: des
 description: 开发引擎 DES（Development Engine）——按风险分级的三车道开发流程：快速道直接改、标准道需求+执行+自查、完整道六阶段隔离执行（需求→方案→实现→功能测试→性能测试→独立验收），契约由脚本机器强制。触发词：开发引擎、DES、des、走流程、验收一下、三器、tri-executor。
+display_name: 开发引擎 DES
+display_name_en: DES Dev Engine
+description_zh: 按风险自动分车道，需求、方案、实现、测试、验收隔离执行，契约由脚本强制，全绿须附反证探针。
+description_en: Risk-tiered three-lane delivery workflow with isolated requirement, plan, implement, test and acceptance stages, enforced by scripts.
 version: "2.8.0"
+author: cmh277
 license: MIT
 agent_created: true
 ---
