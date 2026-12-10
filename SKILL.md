@@ -5,7 +5,7 @@ display_name: 开发引擎 DES
 display_name_en: DES Dev Engine
 description_zh: 按风险自动分车道，需求、方案、实现、测试、验收隔离执行，契约由脚本强制，全绿须附反证探针。
 description_en: Risk-tiered three-lane delivery workflow with isolated requirement, plan, implement, test and acceptance stages, enforced by scripts.
-version: "2.8.0"
+version: "2.9.0"
 author: cmh277
 license: MIT
 agent_created: true
@@ -180,6 +180,33 @@ bash "$SKILL/scripts/des.sh" hygiene-stats
 单次派发前估计上下文接近 **60k** 时，先做一件事再往下走：**把已确认的结论写进产物文件**，让后一轮从文件读，而不是背着对话历史。**写盘即压缩**——文件按需读，历史每轮付。
 
 超过 **100k** 就不再往下压了，那是重置的信号：当前任务收口、结论落盘、下一步在新会话带上文件路径继续。
+
+### 派发后：先看静默，再决定要不要干预（v2.9.0）
+
+子代理在跑，你看不见它。**唯一可信的信号是「轮次目录里有没有新产物」**——不是它说了什么，也不是它跑了多久。
+
+```bash
+bash "$SKILL/scripts/des.sh" stall "$RUN/r1"          # 默认 --warn 10 --stop 25
+bash "$SKILL/scripts/des.sh" stall "$RUN/r1" --json   # 机器可判，供脚本消费
+```
+
+| 输出 | 退出码 | 主控动作 |
+|---|:--:|---|
+| `SILENT`（< 10 分钟） | 0 | 继续等，别问 |
+| `WARN`（10–25 分钟） | 0 | **只表示该开始怀疑**，再等一个窗口，不许据此动手 |
+| `STALL`（≥ 25 分钟） | 3 | 允许 `TaskStop` 后自己接手 |
+
+判据是产物（`*.md` + `.verified` + `.attempts`）的**最大 mtime**，**不含** `.expect-long`（豁免声明是我们自己写的）与 `04-usage.md`（收尾才写）。`des.sh status` 的最后一轮会顺带显示「静默 N 分钟」，超过 10 分钟才出现。
+
+**计划内的长任务**（跑全量判据之类）派发前先声明，否则会被误报停顿：
+
+```bash
+echo "minutes=40" > "$RUN/r1/.expect-long"     # 有效阈值自动放宽到 max(25, 40+5)=45
+```
+
+标记由**主控**写、不交给执行器写——1.4.0 的教训是「依赖执行者写标记，漏写=门禁永久失效」；而这里漏写的后果只是误报（吵），不是漏报（静默），失败方向是安全的。
+
+**运行期不要发 `SendMessage`。** 2026-12-10 受控实验：61 条心跳零缺口、`MESSAGE_SEEN: no`——消息在运行期**既不取消也不投递**，只在 agent 空闲后才送达，还额外触发一轮执行。它不危险，但会让你误以为已经干预，从而不再看上面那张表。要改指令就 `TaskStop` → 带完整上下文重启。
 
 ## 自动衔接总则
 

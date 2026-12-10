@@ -13,6 +13,7 @@
 #   des.sh status <任务目录>           # 一次看清各环节完成到哪
 #   des.sh next   <任务目录>           # 下一步派谁（自动衔接判定器）
 #   des.sh usage  <estimate|record|set|show|ledger> ...   # token 用量统计
+#   des.sh stall  <轮次目录> [--warn N --stop N]          # 停滞诊断（只读）
 #
 # 退出码：
 #   0  通过
@@ -141,7 +142,7 @@ record_impl_failure() { # $1=轮次目录 $2=环节
   fi
 }
 
-die_usage() { echo "用法: des.sh <verify|precheck|gate|verdict|status|next|route|lane-log|lane-stats|hygiene|hygiene-stats|attempts|reset-attempts|netcheck|usage|gate-ledger> ..." >&2; exit 2; }
+die_usage() { echo "用法: des.sh <verify|precheck|gate|verdict|status|next|route|lane-log|lane-stats|hygiene|hygiene-stats|attempts|reset-attempts|netcheck|stall|usage|gate-ledger> ..." >&2; exit 2; }
 
 # $1=退出码，默认 2（用法错误）。帮助主动请求时传 0，且输出走 stdout——
 # 否则 `des.sh --help | head` 会把正常输出当错误丢掉。
@@ -167,6 +168,8 @@ usage() {
   des.sh attempts <轮次目录>        # 本轮执行器已失败几次（上限 3）
   des.sh reset-attempts <轮次目录>  # 手动清零（确认要再给机会时用）
   des.sh netcheck [--log-only]      # 网络故障诊断（任务中断后查是不是网络问题）
+  des.sh stall <轮次目录> [--warn 10] [--stop 25] [--json] [--record]
+                                    # 停滞诊断：产物静默多久（0=SILENT/WARN，3=STALL）
   des.sh usage <estimate|record|set|show|ledger> ...   # token 用量统计
 EOF
   exit "$code"
@@ -373,6 +376,27 @@ cmd_verdict() {
   esac
 }
 
+# 轮次静默分钟：与 stall.sh 同口径（*.md + .verified/.attempts 的最大 mtime）。
+# 不直接调 stall.sh：status 是高频只读命令，为一行数字多起一个进程不值；
+# 但口径必须一致，所以两处注释互相指认——**改一处就要改两处**。
+round_silence() { # $1=轮次目录；输出分钟数，无产物输出 "-"
+  local d=${1%/} f t max=0 now
+  now=$(date +%s)
+  for f in "$d"/*.md "$d/.verified" "$d/.attempts"; do
+    [ -f "$f" ] || continue
+    case "$f" in */04-usage.md) continue ;; esac
+    t=$(stat -c %Y "$f" 2>/dev/null) || continue
+    case "$t" in ''|*[!0-9]*) continue ;; esac
+    [ "$t" -gt "$max" ] && max=$t
+  done
+  [ "$max" -eq 0 ] && { echo "-"; return; }
+  echo $(( (now - max) / 60 ))
+}
+
+# 静默超过这个分钟数才在 status 里显示：默认不打扰，一旦出现就是
+# 「该跑 des.sh stall 了」的信号。取值与 stall.sh 的 --warn 默认值保持一致。
+STATUS_SILENCE_WARN=10
+
 cmd_status() {
   local dir=${1:-}
   [ -n "$dir" ] || die_usage
@@ -425,7 +449,23 @@ cmd_status() {
       # 提取不到与提取到非法值都要显式标出：留空会让人误以为「这轮还没验」
       vd=" → 结论${vd:-不合法}"
     fi
-    printf '  r%-3s %s%s\n' "$k" "${line:- （空）}" "$vd"
+    # 静默列只给**最后一轮**：历史轮次天然都很久没动，显示出来全是噪音，
+    # 而「当前这轮是不是卡住了」才是这一列要回答的问题。
+    # 已交付的轮次（结论 PASS）也不显示：一个做完的任务静默 599 分钟不是问题，
+    # 把它打出来只会训练人忽略这一列。
+    local sl=""
+    if [ "$k" -eq "$rounds" ]; then
+      case "$vd" in
+        *结论PASS*) : ;;
+        *)
+          local sm; sm=$(round_silence "$r")
+          if [ "$sm" != "-" ] && [ "$sm" -ge "$STATUS_SILENCE_WARN" ]; then
+            sl="  ｜静默 ${sm} 分钟，跑 des.sh stall $r"
+          fi
+          ;;
+      esac
+    fi
+    printf '  r%-3s %s%s%s\n' "$k" "${line:- （空）}" "$vd" "$sl"
   done
 }
 
@@ -910,6 +950,10 @@ case "$CMD" in
   # netcheck 是故障诊断，不是前置门禁：只在任务中断后查「刚才是不是网络问题」。
   # 不做成派发前探活的原因见 netcheck.sh 头部（慢 6 秒 + TLS 误判）。
   netcheck) exec bash "$HERE/netcheck.sh" "$@" ;;
+  # stall 同样转发：它是只读诊断，判定逻辑只在 stall.sh 一份实现。
+  # 包装层不自己算静默分钟——status 里那列是「同一个口径的轻量复刻」，
+  # 两边算出的分钟数必须一致，改动时两处一起改（注释已互相指认）。
+  stall) exec bash "$HERE/stall.sh" "$@" ;;
   # gate-ledger 同理，转发给 gate_ledger.sh。
   # 这个名字容易和上面的 gate 混：gate 是「测试结论门禁」，本命令是「门禁埋点账本」。
   gate-ledger) exec bash "$HERE/gate_ledger.sh" "$@" ;;

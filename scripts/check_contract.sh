@@ -88,11 +88,51 @@ check_size() { # $1=文件 $2=上限字节 $3=环节名
   [ -n "$sz" ] || { fail "无法读取文件大小：$f"; return; }
   if [ "$sz" -gt "$lim" ]; then
     fail "$who 超字数上限：${sz} 字节 > ${lim} 字节（超 $((sz - lim)) 字节）"
-    echo "         提示：上限不是省字数，是逼出判断。过程内容挪去 00-recon.md，" >&2
-    echo "         报告比被检查的代码还长，说明塞的是过程不是结论。" >&2
+    size_hint "$f" "$sz" "$lim"
   else
     pass "字数 ${sz}/${lim} 字节"
   fi
+}
+
+# 超限时的可执行提示（v2.9.0，来历见 2026-12-09 清单 #3）。
+#
+# 旧版只报「超 2 字节」，方案器于是进入「删几个字 → 重写全文 → 再超 2 字节」
+# 的死循环，三轮无进展。它缺的不是「超了多少」，是「删哪一段最快」。
+# 三件事必须一起给，缺任何一件都会把它送回重写全文的老路：
+#   ① 分节字节分布（定位最胖的节）② 一句「先删哪」的建议 ③ 明确禁止整份重写。
+#
+# 输出走 buf_say 而不是 echo >&2：旧版两行提示是直接写 stderr 的，结果它
+# 先于缓冲报告打印，与自己解释的那条 [FAIL] 隔了二十多行——等于没给。
+size_hint() { # $1=文件 $2=实际字节 $3=上限字节
+  local f=$1 sz=$2 top fat_bytes fat_name
+  # LC_ALL=C：让 awk 的 length() 按**字节**计数。UTF-8 locale 下它返回字符数，
+  # 中文每字 3 字节，用字符数算分布会把最胖的节判错（最多差 3 倍）。
+  top=$(LC_ALL=C awk '
+    /^## /{ if (n) printf "%d\t%s\n", bytes, title; title=$0; bytes=0; n=1; next }
+    { bytes += length($0) + 1 }
+    END { if (n) printf "%d\t%s\n", bytes, title }
+  ' "$f" 2>/dev/null | sort -rn | head -3)
+
+  if [ -n "$top" ]; then
+    local line="         分节字节（Top3）：" first=1 b t tt
+    while IFS=$'\t' read -r b t; do
+      [ -n "${b:-}" ] || continue
+      tt=$(printf '%s' "$t" | sed 's/^## //')
+      if [ "$first" -eq 1 ]; then line="$line${tt} ${b} B"; first=0
+      else line="$line ｜ ${tt} ${b} B"; fi
+    done <<EOF
+$top
+EOF
+    buf_say "$line"
+    fat_bytes=$(printf '%s\n' "$top" | head -1 | cut -f1)
+    fat_name=$(printf '%s\n' "$top" | head -1 | cut -f2 | sed 's/^## //')
+    # 只指向一节。给三个选项等于让它再纠结一轮——这正是这次事故的形态。
+    buf_say "         建议：先删「${fat_name}」——它占全文 $(( fat_bytes * 100 / sz ))%（${fat_bytes}/${sz} 字节），是当前最胖的一节。"
+  else
+    buf_say "         分节字节：该文件没有 ## 小节，无法按节定位（先确认是不是整篇缺小节标题）。"
+  fi
+  buf_say "         做法：用 Edit 删整段，**不要 Write 全文重写** —— 重写一次的成本是删几句的几百倍，"
+  buf_say "               且每次重写都会重新踩一遍上限。过程内容挪去 00-recon.md。"
 }
 
 # 判定 plan 的格式版本，决定「全局约束 / 隐含风险」两个子块是硬门禁还是仅提示。
