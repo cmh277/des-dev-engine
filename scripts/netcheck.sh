@@ -22,13 +22,23 @@ set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 LOG="${WB_NET_LOG:-$HOME/.workbuddy/logs/network-failover.jsonl}"
+
+# 取选项值前的护栏：参数不足时立即报错退出，避免 while 循环反复取同一选项挂死。
+# 同 des.sh 的同名函数；这里是 `set -u` 无 `-e`，`shift 2` 同样会静默失败。
+need_val() {
+  if [ "$2" -lt 2 ]; then
+    echo "错误：$1 缺少值（例：$1 60）" >&2
+    exit 64
+  fi
+}
+
 MINUTES=30
 LOG_ONLY=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --log-only) LOG_ONLY=1; shift ;;
-    --minutes)  MINUTES=${2:-30}; shift 2 ;;
+    --minutes)  need_val --minutes "$#"; MINUTES=${2:-30}; shift 2 ;;
     -h|--help)  sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "未知参数：$1" >&2; exit 2 ;;
   esac

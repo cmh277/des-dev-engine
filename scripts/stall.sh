@@ -35,6 +35,15 @@ set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 
+# 取选项值前的护栏：参数不足时立即报错退出，避免 while 循环反复取同一选项挂死。
+# 同 des.sh 的同名函数；这里是 `set -u` 无 `-e`，`shift 2` 同样会静默失败。
+need_val() {
+  if [ "$2" -lt 2 ]; then
+    echo "错误：$1 缺少值（例：$1 30）" >&2
+    exit 64
+  fi
+}
+
 WARN=10
 STOP=25
 JSON=0
@@ -43,8 +52,8 @@ DIR=""
 
 while [ $# -gt 0 ]; do
   case "$1" in
-    --warn)   WARN=${2:-10}; shift 2 ;;
-    --stop)   STOP=${2:-25}; shift 2 ;;
+    --warn)   need_val --warn "$#"; WARN=${2:-10}; shift 2 ;;
+    --stop)   need_val --stop "$#"; STOP=${2:-25}; shift 2 ;;
     --json)   JSON=1; shift ;;
     --record) RECORD=1; shift ;;
     -h|--help) sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
