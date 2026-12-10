@@ -28,6 +28,24 @@ REQUIRE="$HERE/require_artifact.sh"
 CONTRACT="$HERE/check_contract.sh"
 USAGE="$HERE/usage.sh"
 
+# 取选项值前的护栏：参数不足时立即报错退出。
+#
+# 为什么必须有（2026-12-10 实测）：`--files` 后面漏写值时，`shift 2` 在只剩一个
+# 参数的情况下**失败且不移动参数**；本脚本是 `set -uo pipefail` 没有 `-e`，
+# 于是 while 循环反复取到同一个 `--files`，形成**永不退出的死循环**——
+# `timeout 8 des.sh route --files` 实测 exit 124、零输出。无人值守流程里
+# 这一步会一直挂着，后面的步骤全部等不到它。
+#
+# 为什么不用 `shift 2 || exit 64` 一行了事：那样报错说不出是哪个选项缺值，
+# 而这里恰恰是用户手滑的高发点，必须点名。
+# 用法：need_val <选项名> <当前参数个数>
+need_val() {
+  if [ "$2" -lt 2 ]; then
+    echo "错误：$1 缺少值（例：$1 2）" >&2
+    exit 64
+  fi
+}
+
 # 同一轮次内，执行器可以失败几次。
 #
 # 为什么必须有上限：next 的 impl 分支只看「产物在不在、结论 PASS 不 PASS」，
@@ -498,12 +516,12 @@ cmd_route() {
   local files="" config="" irrev="" req_lane="" hygiene="" why=""
   while [ $# -gt 0 ]; do
     case "$1" in
-      --files)        files=${2:-};  shift 2 ;;
-      --config)       config=${2:-}; shift 2 ;;
-      --irreversible) irrev=${2:-};  shift 2 ;;
-      --lane)         req_lane=${2:-}; shift 2 ;;
-      --hygiene)      hygiene=${2:-}; shift 2 ;;
-      --why)          why=${2:-};    shift 2 ;;
+      --files)        need_val --files "$#";        files=${2:-};  shift 2 ;;
+      --config)       need_val --config "$#";       config=${2:-}; shift 2 ;;
+      --irreversible) need_val --irreversible "$#"; irrev=${2:-};  shift 2 ;;
+      --lane)         need_val --lane "$#";         req_lane=${2:-}; shift 2 ;;
+      --hygiene)      need_val --hygiene "$#";      hygiene=${2:-}; shift 2 ;;
+      --why)          need_val --why "$#";          why=${2:-};    shift 2 ;;
       *) echo "错误：未知参数 $1（可用 --files/--config/--irreversible/--lane/--hygiene/--why）" >&2; exit 64 ;;
     esac
   done

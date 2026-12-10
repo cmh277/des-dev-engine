@@ -5,7 +5,7 @@ display_name: 开发引擎 DES
 display_name_en: DES Dev Engine
 description_zh: 按风险自动分车道，需求、方案、实现、测试、验收隔离执行，契约由脚本强制，全绿须附反证探针。
 description_en: Risk-tiered three-lane delivery workflow with isolated requirement, plan, implement, test and acceptance stages, enforced by scripts.
-version: "2.9.0"
+version: "2.9.1"
 author: cmh277
 license: MIT
 agent_created: true
