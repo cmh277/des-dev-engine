@@ -40,6 +40,19 @@ agent_created: true
 
 **阶段之间默认自动衔接**，不等用户批准。只在「自动衔接总则」列出的七类例外情形停下。
 
+## 第 −1 步：可判定性预检（在判车道之前）
+
+**改代码 / 改配置 / 改脚本类需求，先跑这条**，它比判车道更靠前：
+
+```bash
+bash "$SKILL/scripts/explore-check.sh" "<用户原话>"
+```
+
+- `direct` → 目标已可判定，直接进第 0 步
+- `explore` → **读 `references/explore.md` 并按它走**：3–5 问把目标逼成可判定，产出探索记录与需求草稿，三条出口判据满足后才进第 0 步
+
+判据是「验收标准能不能写出来」，不是「需求模糊不模糊」。保守版默认往 explore 偏。纯查询、纯问答、已有明确对象+数值的需求不受影响。
+
 ## 第 0 步：先判车道，再做任何别的事
 
 **接到改代码 / 改配置 / 改脚本类任务，第一个动作就是跑下面这条命令。** 在读文件、估工作量、派 agent、动任何东西之前完成。
@@ -349,6 +362,8 @@ HYGIENE=keep
 | `references/lane-standard.md` | **标准道手册**：同上 |
 | `references/lane-full.md` | **完整道手册**：同上（六阶段 + `des.sh` 子命令表 + 产物格式） |
 | `references/requirement.md` | 需求分析：问什么、产出格式（两条道同款） |
+| `references/explore.md` | **第 −1 步手册**：`explore-check.sh` 判 `explore` 时读它 |
+| `scripts/explore-check.sh` | **第 −1 步判定器**：输入用户原话，输出 `direct` / `explore` + 理由 |
 | `references/standard-executor.md` | **标准道**执行器角色卡（含 Gate 五步自查） |
 | `references/planner.md` | 方案器角色卡（完整道） |
 | `references/executor.md` | 执行器角色卡（完整道，含测试要求） |
