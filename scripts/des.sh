@@ -929,6 +929,41 @@ cmd_next() {
         # done 前复用契约（问题清单 #1）：结论词 PASS 但契约 FAIL 不算完成。
         # 只判不埋点（诊断复用）。
         if CONTRACT_NO_LEDGER=1 bash "$CONTRACT" --quiet accept "$r" >/dev/null 2>&1; then
+          # 跨轮检查（P1-1，2026-12-17）：末轮绿不代表整个任务绿。
+          #
+          # 实测复现：造 r1/r2 契约红（线上 rc=1 判 PASS，即 B 案形态）+ r3 干净绿，
+          # 旧版 `next` 直接回 `done` —— 前两轮「用 PASS 掩盖没验」被彻底遗忘。
+          # 根因：只读 $r（末轮），而 status 是逐轮复跑契约的，同一个问题两份实现两个结论。
+          #
+          # 边界（这个边界是被真实数据定出来的，不是拍脑袋）：
+          #   · 历史轮**结论 FAIL** → 正常返工，不拦。8 个多轮任务里历史轮共 10 个 FAIL，
+          #     全拦会把正常返工流程判成未完成。
+          #   · 历史轮**结论 PASS 且契约绿** → 正常，不拦。
+          #   · 历史轮**结论 PASS 但契约红** → **拦**。这是「当时报了绿、其实没过」，
+          #     正是 C1 要消灭的静默降级；它的绿是假的，不能作为已完成的依据。
+          # 实测影响面：当前 41 个任务里命中 3 个，全部由 C1 新规则翻出（改前它们是真绿）。
+          local bad_hist="" kk
+          for kk in $(seq 1 $((n - 1))); do
+            local rr_dir="$dir/r$kk"
+            [ -s "$rr_dir/03-accept.md" ] || continue
+            local hv
+            hv=$(awk '/^## 结论/{f=1;next} f&&/^## /{exit} f&&NF{print;exit}' "$rr_dir/03-accept.md" \
+                | sed -E 's/[*`_]//g' | grep -oiE '\b(PASS|FAIL)\b' | head -1 | tr 'a-z' 'A-Z')
+            [ "$hv" = "PASS" ] || continue     # FAIL 是正常返工，放行
+            if ! CONTRACT_NO_LEDGER=1 bash "$CONTRACT" --quiet accept "$rr_dir" >/dev/null 2>&1; then
+              bad_hist="$bad_hist r$kk"
+            fi
+          done
+          if [ -n "$bad_hist" ]; then
+            # 打回验收器：历史轮的绿是假的，要么补齐判定，要么改写结论。
+            # 不判 rework：返工是修代码，这里要修的是**报告**，不是代码。
+            echo "accept"
+            echo "next: 注意 —— 历史轮次$bad_hist 结论写 PASS 但契约不过（绿是假的）。" >&2
+            echo "      末轮 r$n 虽已通过，但前几轮的「PASS」没有任何证据支撑。" >&2
+            echo "      处理：补齐这些轮的判定证据，或把结论改成如实的 FAIL/BLOCKED；" >&2
+            echo "      只改末轮不改历史 = 用最后一轮的好成绩掩盖前面的空转。" >&2
+            return 0
+          fi
           echo "done"
         else
           echo "accept"   # 契约不过 → 打回验收器重写，不猜
