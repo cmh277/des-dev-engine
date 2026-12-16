@@ -189,6 +189,55 @@ lane_of() { # $1=任务内某文件路径
   echo "full"
 }
 
+# 标记完整性：.format / .lane 的**半缺**是「新任务但标记丢了」，不是「老任务」。
+#
+# 为什么必须单独判（P0-1，2026-12-17 实测）：
+#   new_run.sh 先写 .format（:435）再写 .lane（:446）。所以：
+#     · 两者齐全        → 新任务，走格式门禁
+#     · 两者都无        → v4 之前的老任务，豁免（合法）
+#     · 有 .lane 无 .format → **只可能是 .format 被误删**（先写的那个丢了，
+#                            后写的还在），不可能是老任务——老任务根本没有 .lane
+#     · 有 .format 无 .lane → v3 及更早的老任务（.lane 是 v4 才引入），合法
+#     · .format 在但 plan-format 键丢了 → .format 被改坏，同属标记损坏
+#
+# 不判的后果（实测）：造一份完全合法的 03-accept.md，任务有 .lane 无 .format，
+# 带不带 --quiet 都是 `RESULT: PASS`、rc=0、**一个 WARN 都没有**。因为
+# plan_format_of 返回空 → 各环节 strict=0 → v2 到 v7 的门禁**静默全跳**。
+# 这不是「宽松」，是「门禁没跑，却报告全绿」——比拦错更坏，因为它无处可查。
+#
+# 产出：往 BUFFER 写一条 fail 或 pass；返回 0=标记完好或合法豁免，1=标记损坏。
+# 调用方拿到 1 后仍继续跑其余检查（一次报全，不要只报第一条就退出）。
+check_markers() { # $1=轮次内某文件路径（或任务层文件）
+  local f=$1 d base has_lane=0 has_fmt=0 fmt_key=""
+  d=$(dirname "$f")
+  for base in "$d" "$d/.."; do
+    if [ -f "$base/.format" ]; then
+      has_fmt=1
+      fmt_key=$(grep -m1 -iE '^[[:space:]]*plan-format[[:space:]]*=' "$base/.format" 2>/dev/null \
+        | sed -E 's/^[^=]*=[[:space:]]*//' | tr -d ' \r"\047')
+    fi
+    if [ -f "$base/.lane" ]; then has_lane=1; fi
+    # 两个都在就别再往上找了（任务层是终点）
+    [ "$has_lane" -eq 1 ] && [ "$has_fmt" -eq 1 ] && break
+  done
+
+  if [ "$has_lane" -eq 1 ] && [ "$has_fmt" -eq 0 ]; then
+    fail "标记损坏：存在 .lane 但缺 .format——.format 被误删（new_run 先写 .format 后写 .lane，故必是新任务丢了标记）。已按「标记损坏」判红，不再当老任务静默豁免。修法：重写 .format（plan-format = 当前版本号）后重跑；若确属老任务请删掉 .lane"
+    gate_log "marker.format-missing" FAIL "有 .lane 无 .format"
+    return 1
+  fi
+  if [ "$has_fmt" -eq 1 ] && [ -z "$fmt_key" ]; then
+    fail "标记损坏：.format 存在但读不到 plan-format 键（内容被改坏）。已判红，不再静默按老格式豁免。修法：补回 plan-format = <版本号>"
+    gate_log "marker.format-malformed" FAIL "缺 plan-format 键"
+    return 1
+  fi
+  case "$fmt_key" in
+    ''|*[!0-9]*) ;;   # 无 .format（合法老任务）或已在上方处理
+    *) pass "标记完好：plan-format=${fmt_key}$([ "$has_lane" -eq 1 ] && echo '，lane 存在')" ;;
+  esac
+  return 0
+}
+
 # 沿链回溯定位 plan：本轮目录 → r(N-1)/ → … → r1/。check_impl 与 check_accept 共用。
 # 不变式：plan 一旦产出即不随轮次复制，返工轮沿用最近一份——
 # 若只回退一轮，r3 找不到 r2/01-plan.md 就会恒 FAIL，门禁死锁。
@@ -556,6 +605,7 @@ check_requirement() {
     fail "文件不存在或为空（需求分析是走流程的前置，不许跳过）"
     return
   fi
+  check_markers "$f"   # 标记半缺 = 门禁会被静默跳过，必须先报
 
   # 外部取证自 v1.6.0 起是第六节。旧任务没有它——按格式版本决定硬拦还是提示。
   local fmt strict
@@ -679,6 +729,7 @@ check_plan() {
     fail "文件不存在或为空"
     return
   fi
+  check_markers "$f"
 
   # 严格度按任务格式版本决定（见 plan_format_of）：
   #   v2+（new_run.sh 1.3.0 起新建的任务）→ 子块缺失即 FAIL
@@ -977,6 +1028,7 @@ check_impl() {
     fail "文件不存在或为空"
     return
   fi
+  check_markers "$f"
 
   # 「三、与需求的偏差」是标准道角色卡的写法（依据是需求不是 plan），
   # 与完整道「三、与方案的偏差」等效，兼容并存。
@@ -1058,6 +1110,7 @@ check_test() {
     fail "文件不存在或为空（测试阶段不许跳过）"
     return
   fi
+  check_markers "$f"
 
   # 缺节时补一段「照着改标题就行」的提示。不补的话，主控看到 FAIL 只会
   # 重派执行器重写整份报告，而问题其实四个标题就能解决——实测就是这么兜圈子的。
@@ -1282,6 +1335,7 @@ check_accept() {
     fail "文件不存在或为空"
     return
   fi
+  check_markers "$f"
 
   # 上游产物复查（v2.1.0，问题清单 #3）：验收是交付前最后一关，
   # 必须确认证据链源头（plan）本身合规——实测超限 6.5 倍的 plan
