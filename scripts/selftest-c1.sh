@@ -24,6 +24,15 @@ FAIL_N=0
 TMPROOT=$(mktemp -d 2>/dev/null) || { echo "无法创建临时目录" >&2; exit 1; }
 trap 'rm -rf "$TMPROOT"' EXIT
 
+# 账本隔离（2026-12-17 补）：gate_ledger.sh 的账本路径由 WORKBUDDY_RUNS_ROOT 决定，
+# 不设它就写进**真实的** ~/.workbuddy/runs/.gate-ledger.tsv。
+# 实测后果：本文件产生的 gate_log 全部落到真账本，`accept.live-blocked` 52 个样本里
+# 真实任务 0 个，其余全是本文件的样张目录名（ok_blocked/blk_pass/probe_typo…）。
+# 这会让「门禁拦截率」变成自测自证——用自己造的样本撞自己写的规则，不构成
+# 「该门禁在真实任务上有效」的证据。c3/c4 一直有这一行，c1 漏了。
+export WORKBUDDY_RUNS_ROOT="$TMPROOT/runs"
+mkdir -p "$WORKBUDDY_RUNS_ROOT"
+
 ok()  { PASS_N=$((PASS_N + 1)); [ "$QUIET" -eq 1 ] || printf '  [PASS] %s\n' "$1"; }
 bad() { FAIL_N=$((FAIL_N + 1)); printf '  [FAIL] %s\n' "$1"; }
 
