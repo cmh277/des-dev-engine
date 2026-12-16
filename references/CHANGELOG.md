@@ -8,6 +8,30 @@
 
 ---
 
+- **`2.11.1`**：**修三处「没验过的任务看起来是绿的」+ 修自测污染真实账本**（2026-12-17）。任务编号 `GH-DES-D-1217A`，复检记录见 `01-Projects/DES引擎/2026-12-10_DES待修问题清单.md`。
+
+  背景：v2.11.0 收口后做了一次**逐条实测复检**（不是读代码推断），发现审计清单的 3 条 P0 一条没修，且都属同一类病——**门禁没跑或没拦住，却报告全绿**。另发现一条审计清单里没有的问题：上一版报出去的「门禁拦截率」是自测自证。
+
+  1. **N-1 自测污染真实门禁账本（新发现，P0 数据可信）**。`selftest-c1.sh` 漏了 `export WORKBUDDY_RUNS_ROOT`（c3/c4 一直有），它产生的 `gate_log` 全部写进**真实的** `~/.workbuddy/runs/.gate-ledger.tsv`。实测：`accept.live-blocked` 共 52 个样本，**真实任务 0 个**，其余全是该文件自己的样张目录名（`ok_blocked`/`blk_pass`/`probe_typo`…）。后果是 v2.11.0 交付时报的 `live-blocked 77%` **等于用自己造的样本撞自己写的规则**，不构成「该门禁在真实任务上有效」的证据。
+     修法：补 `export`（隔离后重跑，真实账本行数与 sha256 一位未变）；清理账本 553 行样张记录（备份 `.gate-ledger.tsv.bak-sample-clean`，脚本 `01-Projects/DES引擎/clean_gate_ledger.py`）。清理后 `accept.live-blocked` **完全消失**——它在真实任务上从未触发过；`live-phrase` 22%、`verdict-rc-mismatch` 11%（此前报的 14%/10% 同样被样张稀释）。
+
+  2. **P0-1 标记半缺被静默豁免**。原描述是「`--quiet` 吞 WARN」，实测**病根不在 `--quiet`**：造一份完全合法的报告，任务有 `.lane` 无 `.format`，带不带 `--quiet` 都是 `RESULT: PASS`、`rc=0`、**一个 WARN 都没有**。机制是 `plan_format_of` 找不到 `.format` 就返回空 → 各环节 `strict=0` → v2 到 v7 门禁**静默全跳**。
+     新增 `check_markers()`，按 `new_run.sh` 的写入顺序（**先 `.format` 后 `.lane`**）判定：
+     - 有 `.lane` 无 `.format` → **只可能是 `.format` 被误删**（老任务根本没有 `.lane`）→ FAIL
+     - `.format` 在但缺 `plan-format` 键 → 内容被改坏 → FAIL
+     - 两者都无 → v4 之前老任务 → 豁免；有 `.format` 无 `.lane` → v3 及更早 → 豁免
+     实测存量：`有 .lane 无 .format` **0 个**（故零误伤）；`有 .format 无 .lane` 2 个（v2/v3 老任务，须继续豁免）。新增门禁 `marker.format-missing` / `marker.format-malformed`。
+
+  3. **P1-1 `next` 跨轮漏红**。造 r1/r2 契约红 + r3 干净绿，旧版 `next` 直接回 `done`。根因是只读末轮 `$r`，而 `status` 是逐轮复跑契约的——同一个问题两份实现两个结论。
+     `done` 前增加跨轮检查，**边界由真实数据定**：历史轮**结论 FAIL** 是返工常态（8 个多轮任务历史轮共 10 个 FAIL），放行；只拦**「结论写 PASS 但契约不过」**——那是「当时报了绿、其实没过」的假绿。
+     实测影响面：41 个任务里 `done` 30→29、`accept` 10→11，**恰好一个翻转**（`wudao-three-lines-120303`）：它的 r2 写「结论 PASS」而契约报「线上不计通过却判 PASS」，r3 已如实写 FAIL，唯独 r2 没改。
+
+  **判据**：`selftest-args.sh` 19→**25 项，0 失败**。新增两套专项判据，**都配了反向判据**（这是本次的方法论教训：只验「改好了」不验「没弄坏别的」，等于用一个新 bug 换一个旧 bug）：
+  - `selftest-marker.sh` 6/0：#1/2 损坏必红；#3/4/5 三种合法豁免必绿（含 38 个老任务的形态）；#6 反证
+  - `selftest-next.sh` 5/0：#1 假绿不得 done；#2 正常返工仍 done；#3 单轮仍 done；#4 如实 FAIL 仍 done；#5 反证
+
+  **未修**（如实登记，见待修清单）：P0-2（`rc=3` 撞码，需先定口径）、P1-2~P1-7、P2-2~P2-13。
+
 - **`2.11.0`**：**格式 v7 —— 判定所依赖的事实改为机器派生（C1 三态 / C3 dispatch-id / C4 账本 run_dir）**（2026-12-16）。任务编号 `GH-DES-D-1216A`，方案见 `01-Projects/DES引擎/2026-12-16_DES独立性工程化重构方案.md` v4.2。
 
   **起因是三条实测证据指向同一个根**：E2 同一 `rc=1`，A 案（线上版本落后）判 FAIL、B 案（网络超时）判 PASS 并写「线上不计通过」；E4 `02-impl.md` 无任何派发身份，返工隔离只靠 `lane-full.md:172` 的提示词约定（实测 `esa-vocab-crossbook-daily` 的 r2/r3 impl 里已出现「验收器 / 03-accept」措辞）；E5 41 条车道账本 vs 41 个产物目录**任务名交集为 0**。共同点是「判定所依赖的关键事实，全部由人工维护而非机器派生」——这条已补进 `pitfalls.md` 第 〇.1 节作为准入线要求。
