@@ -55,6 +55,12 @@ run_case() {
   fi
 }
 
+# 不带命令的判据（自检/子判据结论）：run_case 是「跑一条命令期望某退出码」，
+# 这里是「我已经判完了，记一笔」。两者共用 PASS/FAIL 计数与失败明细格式。
+ok_case()   { PASS=$((PASS+1)); echo "  [PASS] $1"; }
+fail_case() { FAIL=$((FAIL+1)); FAILED_CASES="$FAILED_CASES
+  - $1"; echo "  [FAIL] $1"; }
+
 echo "des.sh / stall.sh / netcheck.sh 参数解析自测"
 echo "=================================================="
 
@@ -101,6 +107,45 @@ run_case "route --lane slow → 64" 64 \
   bash "$HERE/des.sh" route --files 1 --config no --irreversible no --lane slow --hygiene new --why selftest
 run_case "route 未知参数 → 64" 64 \
   bash "$HERE/des.sh" route --files 1 --bogus
+
+# ---------------------------------------------------------------
+# 版本门槛一致性自检（v2.11.0）
+#
+# 实测过的病：`new_run.sh` 的 PLAN_FORMAT 与 check_contract.sh 的严格门槛
+# 各写一份，一不小心就「门槛写了但没开」——新任务拿到旧格式，门禁只 WARN、
+# 退出码 0，账本却记满 PASS（C3 差点就这么空转）。
+# 这条自检不验具体数字，只验**两个值相等**：以后谁升门槛都得两边一起改。
+# ---------------------------------------------------------------
+nf_fmt=$(grep -m1 -E '^PLAN_FORMAT=' "$HERE/new_run.sh" | sed -E 's/.*=//' | tr -d ' \r')
+cc_fmt=$(grep -m1 -oE '\[ "\$fmt" -lt [0-9]+ \]' "$HERE/check_contract.sh" | grep -oE '[0-9]+' | head -1)
+if [ -n "$nf_fmt" ] && [ -n "$cc_fmt" ]; then
+  if [ "$nf_fmt" = "$cc_fmt" ]; then
+    ok_case "PLAN_FORMAT 与 check_dispatch_id 门槛一致（都是 $nf_fmt）"
+  else
+    fail_case "PLAN_FORMAT 不一致：new_run.sh=$nf_fmt，check_contract.sh 门槛=$cc_fmt —— 门槛与产出来源不同步，C3 会空转"
+  fi
+else
+  fail_case "无法读取 PLAN_FORMAT（new_run.sh=$nf_fmt，门槛=$cc_fmt）"
+fi
+
+# ---------------------------------------------------------------
+# 三套专项判据（C1 / C3 / C4）一起跑。
+# 为什么由这里调用而不是各跑各的：收口要求「一次跑完、退出码 0」，
+# 分成三个命令就总有人只跑其中一个，然后以为全绿。
+# ---------------------------------------------------------------
+for sub in c1 c3 c4; do
+  sf="$HERE/selftest-$sub.sh"
+  if [ ! -f "$sf" ]; then
+    fail_case "缺少判据脚本 selftest-$sub.sh"
+    continue
+  fi
+  if out=$(bash "$sf" --quiet 2>&1); then
+    n=$(printf '%s' "$out" | grep -oE 'PASS=[0-9]+' | tail -1 | cut -d= -f2)
+    ok_case "selftest-$sub.sh 全过（PASS=${n:-?}）"
+  else
+    fail_case "selftest-$sub.sh 有失败：$(printf '%s' "$out" | grep -E '\[FAIL\]' | head -2 | tr '\n' ' ')"
+  fi
+done
 
 echo
 echo "=================================================="

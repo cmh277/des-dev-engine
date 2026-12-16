@@ -5,7 +5,7 @@ display_name: 开发引擎 DES
 display_name_en: DES Dev Engine
 description_zh: 按风险自动分车道，需求、方案、实现、测试、验收隔离执行，契约由脚本强制，全绿须附反证探针。
 description_en: Risk-tiered three-lane delivery workflow with isolated requirement, plan, implement, test and acceptance stages, enforced by scripts.
-version: "2.10.0"
+version: "2.11.0"
 author: cmh277
 license: MIT
 agent_created: true
@@ -39,6 +39,25 @@ agent_created: true
 **①②两阶段必须联网查资料，材料不足时停下等人决定。** 这是唯一允许「主动卡住流程」的情况——凭空出方案不是效率，是赌。
 
 **阶段之间默认自动衔接**，不等用户批准。只在「自动衔接总则」列出的七类例外情形停下。
+
+## v2.11.0 的三项改造（一句话各自，细节在角色卡里）
+
+| 项 | 一句话 | 细则在哪 |
+|---|---|---|
+| **C1 线上判定三态** | 判定列多了 `BLOCKED`（跑了但判不了），配「线上项未验证」留痕；`rc 非零却判 PASS 且涉线上`、`说了不计通过却判 PASS` 都会被判红 | `references/acceptor.md` |
+| **C3 dispatch-id** | 主控派发前跑 `des.sh dispatch` 领 id，执行器照抄进 `02-impl.md`；返工（r2+）必须换执行器会话 | `references/lane-full.md` 步骤 4、`references/executor.md` |
+| **C4 账本 run_dir** | `lane-log` 多记第 7 列（相对 `runs/` 的产物路径），账本终于能跳到产物目录 | 本节下方「记账」段 |
+
+### ⚠ C1 的能力边界（必须知道，不许当成「线上判定已完备」）
+
+C1 只管**已被正确归类为线上**的探针。DES **不负责归类**——它读的是验收产物里写的判定。
+若某个线上探针在项目侧被归成「本地判据」，它超时后只会以「本地回归失败」的形式出现，
+**C1 无法把它转成 BLOCKED**。
+
+所以本版落地后，引擎只能说「线上项判定有了三态」，**不能说「线上判定已完备」**。
+这条不是免责声明，是为了让下一个接手的人知道边界在哪。
+
+另外两项明确**没做**：判据可执行化（B 方案，属项目侧测试体系，单独立项）、契约换 YAML（已论证无收益）。
 
 ## 第 −1 步：可判定性预检（在判车道之前）
 
