@@ -35,6 +35,16 @@ bash "$SKILL/scripts/des.sh" next "$RUN"
 
 prompt 内嵌 **`references/standard-executor.md` 全文 + `00-requirement.md` 全文 + `$RUN_R`**。执行器直接对需求负责，产出 `02-impl.md` + `03-test.md`（含「五、完成前验证」与「六、反证探针」——没有验收器，这两节就是防假绿的全部防线；v5 起「六」在结论 PASS 时被契约硬查）。
 
+**派发前先领派发凭证（v2.11.0）**：
+
+```bash
+DID=$(bash "$SKILL/scripts/des.sh" dispatch "$RUN_R" --role impl --session "<主控会话id>") || exit 64
+```
+
+把 `$DID` 嵌进 prompt，要求执行器照抄到 `02-impl.md` 头部 `dispatch-id:` 字段（不要自造）。重派时同理，且 r2+ 须换执行器会话。
+
+**线上项用三态（v2.11.0）**：标准道没有独立验收器，线上探针的结果由执行器自己写在「五、完成前验证」里。跑不成（超时/DNS/5xx/未发布）就写 `BLOCKED` + 「线上项未验证」，并把「四、测试结论」判为 FAIL。**不许写「线上不计通过」当成通过**——静默降级为绿是标准道最容易出的假绿。
+
 派完校验（与完整道同一套契约脚本，按 `.lane` 自动分流：锚点查 `requirement-sha256`、测试报告查第五节）：
 
 ```bash

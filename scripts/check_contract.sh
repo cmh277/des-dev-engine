@@ -868,6 +868,104 @@ check_plan() {
 }
 
 # ---------- impl ----------
+
+# 派发凭证校验（v2.11.0，C3）。
+#
+# 强度来源：**账本由派发侧写，执行器只照抄**。校验两件事：
+#   ① 执行器 header 里的 id 必须在派发账本里逐字存在
+#      —— 挡自报（随手编一个）、挡编造（d-deadbeef-r2-impl）；
+#   ② 返工轮（r2+）：本次 id 的**会话段**必须与上一轮不同
+#      —— 挡「同一个执行器续写 r2」，也就是隔离失效。
+#
+# 为什么 ② 比的是「上一轮 accept 记录的会话段」而不是「本轮所有派发的会话段」：
+# D14 定的是「主控会话不强制更换」。同一主控连派 r1→r2 是两条独立记录，
+# 用「本轮互不相同」会把正常的同主控连派判红。要比的是**执行器**换了没有。
+#
+# 严格门槛 plan-format >= 7（与 C1 相反，这是有意的）：
+# C3 新增的是**必填字段**，老任务（38 个 plan-format=2）没有它，
+# 一律强制会误伤存量。C1 只是多允许一个判定值，属纯放宽，故不挂门槛。
+check_dispatch_id() { # $1=02-impl.md 路径
+  local f=$1 fmt
+  fmt=$(plan_format_of "$f")
+
+  # 门槛未开则跳过（旧任务豁免）。**WARN 而非静默**：静默跳过等于让人以为查过了。
+  if [ -z "$fmt" ] || [ "$fmt" -lt 7 ] 2>/dev/null; then
+    buf_say "  [WARN] plan-format=${fmt:-无} < 7，跳过 dispatch-id 校验（存量任务豁免；v7 起新建任务必填）"
+    return 0
+  fi
+
+  local declared
+  declared=$(grep -m1 -iE '^[[:space:]]*dispatch-id[[:space:]]*:' "$f" 2>/dev/null \
+    | sed -E 's/^[^:]*:[[:space:]]*//' | tr -d ' \r')
+  if [ -z "$declared" ]; then
+    fail "缺字段：dispatch-id（v7 起必填）——主控派发前须跑 des.sh dispatch，把它输出的 id 照抄到 02-impl.md 头部。**不要自造**"
+    gate_log "impl.dispatch-id" FAIL "缺字段"
+    return 0
+  fi
+
+  local ledger lib
+  ledger="${WORKBUDDY_RUNS_ROOT:-$HOME/.workbuddy/runs}/.dispatch-ledger.tsv"
+  if [ ! -s "$ledger" ]; then
+    fail "派发账本不存在或为空：$ledger——没有账本就无法证明这次派发真实发生过（先跑 des.sh dispatch）"
+    gate_log "impl.dispatch-id" FAIL "账本缺失"
+    return 0
+  fi
+
+  # ① 账本一致性。用 grep -m1 精确整列比对，与 plan-sha256 的锚点校验同一套写法
+  # （守「规则一份实现」：不新造一套比对逻辑）。
+  if ! awk -F'\t' -v id="$declared" '$3==id{found=1} END{exit(found?0:1)}' "$ledger"; then
+    fail "dispatch-id 未在派发账本登记：「$declared」——要么是自造的，要么派发时没跑 des.sh dispatch"
+    gate_log "impl.dispatch-id" FAIL "账本无此id"
+    return 0
+  fi
+
+  # ② 返工会话段必须与上一轮不同。
+  local dir base n prev_acc prev_sess cur_sess
+  dir=$(cd "$(dirname "$f")" && pwd)
+  base=$(basename "$dir")
+  case "$base" in
+    r[0-9]*) n=${base#r} ;;
+    *) buf_say "  [OK]   dispatch-id 已在账本登记：$declared（非轮次目录，跳过返工比对）"
+       gate_log "impl.dispatch-id" PASS "账本一致"
+       return 0 ;;
+  esac
+
+  # 会话段 = id 的第 2 段（d-<sess>-rN-role）
+  cur_sess=$(printf '%s' "$declared" | awk -F'-' '{print $2}')
+
+  if [ "$n" -le 1 ]; then
+    buf_say "  [OK]   dispatch-id 已在账本登记：$declared（首轮，无上一轮可比）"
+    gate_log "impl.dispatch-id" PASS "首轮"
+    return 0
+  fi
+
+  prev_acc="$dir/../r$((n - 1))/03-accept.md"
+  if [ ! -s "$prev_acc" ]; then
+    # 上一轮没有验收报告 → 无从比对。**不判红**：这种情况本身就说明流程没走完，
+    # 「有没有验收报告」由 next/status 管，不该由本门禁替它判。
+    buf_say "  [WARN] 上一轮无 03-accept.md（$prev_acc），跳过「返工须换会话」比对"
+    gate_log "impl.dispatch-id" PASS "无prev可比"
+    return 0
+  fi
+  prev_sess=$(grep -m1 -iE '^[[:space:]]*dispatch-id[[:space:]]*:' "$prev_acc" 2>/dev/null \
+    | sed -E 's/^[^:]*:[[:space:]]*//' | tr -d ' \r' | awk -F'-' '{print $2}')
+  if [ -z "$prev_sess" ]; then
+    buf_say "  [WARN] 上一轮 03-accept.md 未记 dispatch-id，跳过「返工须换会话」比对"
+    gate_log "impl.dispatch-id" PASS "prev无id"
+    return 0
+  fi
+
+  if [ "$cur_sess" = "$prev_sess" ]; then
+    fail "强制重新派发：r$n 与本轮 r$((n - 1)) 的 dispatch-id 会话段相同（$cur_sess）——返工必须换一个执行器会话重派，不能沿用上一轮那个继续写"
+    gate_log "impl.dispatch-id" FAIL "同会话返工"
+    return 0
+  fi
+
+  buf_say "  [OK]   dispatch-id 已登记且返工换了会话：$declared（r$((n - 1)) 会话 $prev_sess → r$n 会话 $cur_sess）"
+  gate_log "impl.dispatch-id" PASS "账本一致+已换会话"
+  return 0
+}
+
 check_impl() {
   local f; f=$(resolve "02-impl.md")
   # 埋点锚点（2.2.0 修复）：gate_log 以 CONTRACT_FILE 非空为前提，此前只有
@@ -941,6 +1039,11 @@ check_impl() {
   fi
 
   check_size "$f" "$LIMIT_IMPL" "02-impl.md"
+
+  # 派发凭证（v2.11.0，C3）。放在字数校验之后：缺字段、账本不符都要报，
+  # 但若产物本身超限，先让它瘦身——这类报告作者回去改的第一件事就是重写，
+  # 此时再报三个门禁会让他分不清哪个是主因。
+  check_dispatch_id "$f"
 }
 
 # ---------- test ----------
@@ -1112,6 +1215,62 @@ check_test() {
 }
 
 # ---------- accept ----------
+
+# 「一、验收项逐条判定」表格的数据行。输出：退出码<TAB>判定<TAB>整行
+#
+# 两个坑一起堵，缺任一个规则 (b) 都会拿错东西当退出码：
+#   ① 命令列里真的会出现 `|`（`... | head`、`grep -n "A\|B"`），naive 按 |
+#      切分会把列挤位，退出码取到命令残片。实测 add-grade6-pep-textbook 的
+#      退出码列被切成 `wc -l`；`sha256sum \`——不是数字，也不是它的错。
+#      解法：先把**反引号内**的 | 换成 /，保住列数（代码片段里的 | 本就不是列分隔符）。
+#   ② 列序不写死「第 4 列」：以表头里「退出码」那一格为锚点，数据行取同下标。
+#      早先三处判定各写一份列下标，其中一处把表头算进数据行，条数恒多 1。
+accept_table_rows() { # $1=文件
+  awk '
+  function neutral(s,  out,i,ch,bt){
+    out=""; bt=0
+    for(i=1;i<=length(s);i++){
+      ch=substr(s,i,1)
+      if(ch=="`"){ bt=1-bt; out=out ch; continue }
+      if(ch=="|" && bt==1){ out=out "/"; continue }
+      out=out ch
+    }
+    return out
+  }
+  /^## 一、/ { insec=1; next }
+  insec && /^## / { exit }
+  !insec { next }
+  {
+    line=neutral($0)
+    if(line !~ /^\|/) { if(hdr) exit; next }
+    n=split(line, a, "|")
+    if(!hdr){
+      for(i=2;i<n;i++){ c=a[i]; if(c ~ /退出码/){ rc_i=i; hdr=1 } }
+      next
+    }
+    allsep=1
+    for(i=2;i<n;i++){ c=a[i]; gsub(/^[ \t]+|[ \t]+$/,"",c); if(c !~ /^:?-+:?$/) allsep=0 }
+    if(allsep) next
+    if(rc_i=="" || rc_i>=n) next
+    rc=a[rc_i]; gsub(/^[ \t]+|[ \t]+$/,"",rc)
+    v=a[n-1];   gsub(/^[ \t]+|[ \t]+$/,"",v)
+    if(rc=="" && v=="") next
+    print rc "\t" v "\t" line
+  }' "$1"
+}
+
+# 退出码单元格是否为「非零」。
+# 只认基本由数字与分隔符构成的取值——实测历史报告出现过 `0`、`1`、`0；0`
+# （多条命令分号分隔）、`rc=0`、`EXIT=1`、`0 / 1`（两条命令）。任一段非零
+# 即视为非零。命令行残片不算退出码：那是报告格式缺陷，该由既有门禁管，
+# 不该让规则 (b) 拿它判红（判红的方向是误伤合法报告）。
+rc_nonzero() { # $1=单元格
+  local s
+  s=$(printf '%s' "$1" | sed -E 's/^[[:space:]]*(rc|RC|exit|EXIT)[[:space:]]*=[[:space:]]*//')
+  printf '%s' "$s" | grep -qE '^[0-9[:space:]/；;、,]*$' || return 1
+  printf '%s' "$s" | grep -qE '[1-9]'
+}
+
 check_accept() {
   local f; f=$(resolve "03-accept.md")
   # 埋点锚点（2.2.0 修复）：gate_log 以 CONTRACT_FILE 非空为前提，此前只有
@@ -1172,7 +1331,7 @@ check_accept() {
     strict_or_warn "$ac_strict4" "「二、」节缺五轴：$miss_ax——逐轴判定：正确性/可读性/架构/安全/性能（v4 起必填）" "accept.five-axes"
   fi
 
-  local cnt
+  local cnt ac_verdict=""
   cnt=$(grep -cE '^## 结论' "$f")
   if [ "$cnt" -ne 1 ]; then
     fail "「## 结论」应恰好 1 处，实际 $cnt 处"
@@ -1181,10 +1340,127 @@ check_accept() {
     # 例：「**FAIL**（有阻塞项）」「`PASS`」「PASS」都应被正确识别为 PASS / FAIL
     local verdict
     verdict=$(extract_verdict "$f" "结论")
+    ac_verdict=$verdict
     case "$verdict" in
       PASS|FAIL) pass "结论唯一且合法：$verdict" ;;
       *) fail "结论只允许 PASS 或 FAIL（可加粗/加括号），实际未能提取到任一" ;;
     esac
+  fi
+
+  # ---------- C1 线上判定三态 + 双规则（v2.11.0）----------
+  #
+  # 治 E2/E3：同一 rc=1，一次判 FAIL（线上版本落后）、一次判 PASS（网络超时，
+  # 写成「线上不计通过」）。根因不是验收器不老实，是**引擎的判定列没有
+  # 「不可判定」这个合法状态**——它只能二选一，于是「没验成」被迫用 PASS 表达。
+  #
+  # 三态：PASS / FAIL / BLOCKED。BLOCKED 是「跑了但判不了」，不等于「差不多」。
+  # 三条硬约束（缺一条三态就退化回二态）：
+  #   ① 不许当 PASS ② 不许当 FAIL（避免网络抖动触发返工）③ 必须显式留痕
+  #
+  # **一律强制，不挂 plan-format 门槛**（与 C3 有意相反，不是笔误）：
+  # C1 不要求任何新字段（只是允许判定列多一个合法值），对旧任务是纯放宽；
+  # 若挂上门槛，存量任务遇网络故障时仍会退回「线上不计通过」判 PASS，
+  # B 案那类问题在历史任务上照旧复发。且实测：历史 44 份 accept 无一份
+  # 因本项新增判定翻红（翻红的都是双规则命中，见下）。
+  local ac_rows ac_has_blk=0 ac_sec1 ac_line ac_rc ac_vd ac_typo=""
+  ac_rows=$(accept_table_rows "$f")
+  ac_sec1=$(section_body "$f" "一、")
+  if [ -n "$ac_rows" ]; then
+    while IFS=$'\t' read -r ac_rc ac_vd ac_line; do
+      [ -n "${ac_vd:-}" ] || continue
+      # BLOCKED 识别容错加粗/反引号；只认格子开头，避免句中出现 BLOCKED 被误计
+      if printf '%s' "$ac_vd" | grep -qiE '^[*`[:space:]]*BLOCKED\b'; then
+        ac_has_blk=1
+      # 近似命中：以 BLOCK 开头但不是 BLOCKED（BLOCKEDX / BLOCKED? / BLOCK）
+      # 必须报错。理由就是 C1 本身要治的病：拼错的标记会被当成「普通文字」，
+      # 于是「不可判定」静默降级成绿——验收器以为写了 BLOCKED，引擎没认出来，
+      # 谁都没错，绿的还是绿的。这一条把「拼错」从静默变成显式红。
+      elif printf '%s' "$ac_vd" | grep -qiE '^[*`[:space:]]*BLOCK'; then
+        ac_typo="$ac_vd"
+      fi
+    done <<EOF
+$ac_rows
+EOF
+  fi
+
+  if [ -n "$ac_typo" ]; then
+    fail "判定列疑似把 BLOCKED 拼错：「$ac_typo」——三态只认 PASS / FAIL / BLOCKED，拼错会让不可判定静默降级为绿"
+    gate_log "accept.live-blocked" FAIL "BLOCKED拼错"
+  fi
+
+  if [ "$ac_has_blk" -eq 1 ]; then
+    # ③ 留痕：用了 BLOCKED 就必须在同一节写明「线上项未验证」。
+    # 没有这句，BLOCKED 就成了新的「差不多」——读者无法区分
+    # 「网络挂了没验成」和「验了但不看结果」。
+    if printf '%s' "$ac_sec1" | grep -q '线上项未验证'; then
+      pass "BLOCKED 已配套留痕「线上项未验证」"
+      gate_log "accept.live-blocked" PASS "三态留痕齐"
+    else
+      fail "判定表用了 BLOCKED，但「一、」节没写「线上项未验证」——三态必须留痕，静默降级为绿等于本规则失效"
+      gate_log "accept.live-blocked" FAIL "缺线上项未验证"
+    fi
+    # ②' BLOCKED 与结论 PASS 共存 = 自相矛盾：结论说能交付，表里有项没判。
+    if [ "$ac_verdict" = "PASS" ]; then
+      fail "判定表含 BLOCKED 但结论行判 PASS——有项不可判定就不能交付，结论须为 FAIL（或补齐验证后去掉 BLOCKED）"
+      gate_log "accept.live-blocked" FAIL "BLOCKED与PASS共存"
+    fi
+  fi
+
+  # (a) 词法：拦 B 案原话「线上不计通过」。
+  # 形态经实测定形（44 份历史报告）：措辞 + 结论仍 PASS + 全文没有 BLOCKED 行。
+  # 三个条件缺一不可——「线上未发布，本轮不计通过，发布后重跑」这类**诚实留痕**
+  # 历史上有 10 份，若只按措辞裸拦会把它们全判红，而它们正是 C1 想要的行为。
+  # 真正的病灶是「说了不计通过，结论却仍判 PASS」：等于用 PASS 表达「没验」。
+  #
+  # **必须扫全文**：实测 mijing-fullmap-1p8/r1 把这句写在「三、问题清单」里，
+  # 只扫「一、」「四、」会漏掉它，而那正是要拦的形态（结论 PASS + 不计通过）。
+  # 先剔反引号内的片段：`不计通过` 作为代码片段或引用出现时不算陈述。
+  local ac_bad
+  ac_bad=$(strip_code_spans "$f" \
+    | grep -nE '线上不计通过|线上红不计|线上不参与判定|不计通过|不予计入|不作判定' || true)
+  if [ -n "$ac_bad" ] && [ "$ac_verdict" = "PASS" ] && [ "$ac_has_blk" -eq 0 ]; then
+    while IFS= read -r ac_line; do
+      fail "线上项以「不计通过」等措辞带过，结论却仍判 PASS：$ac_line——线上没验成要写 BLOCKED 并在「一、」节写「线上项未验证」，不能判 PASS"
+    done <<< "$ac_bad"
+    gate_log "accept.live-phrase" FAIL "不计通过+结论PASS"
+  else
+    [ -n "$ac_bad" ] && pass "「不计通过」措辞与判定自洽（结论非 PASS 或已用 BLOCKED）"
+    gate_log "accept.live-phrase" PASS "无静默降级"
+  fi
+
+  # (b) 结构：判定表任一行「涉线上 且 退出码非零 且 判 PASS」→ FAIL。
+  # 这是治 E2 的主力：不管验收器用什么措辞，只要「数字与判定矛盾」且涉及线上
+  # 就红。词法规则 (a) 只能拦原话，换个说法就漏；数字骗不了人。
+  #
+  # **只对「涉线上」的行生效**（本项落地前实测的收窄，方案原文是全表生效）：
+  # 全表生效会翻红 17/40 份当前合格的历史报告，其中 15 行是「变异探针预期变红」
+  # （注入 bug → 跑判据 → 判据红 → 证明判据有效 → 判 PASS）。那是正确做法，
+  # 不是自报失真。若按原文全表拦，引擎会强迫验收器别再写反证探针——
+  # 治好一个病，制造一个更坏的病。
+  # 收窄后只翻红 5 份：3 份是 B 案真病，2 份线上+探针混合（人工可辨）。
+  #
+  # 豁免两条，缺任一条三态就自相矛盾：
+  #   - 判 BLOCKED：它的定义就是「没跑成」，rc 非零是正常形态
+  #   - 判 FAIL：红行本来就承认失败
+  local ac_mismatch=0
+  if [ -n "$ac_rows" ]; then
+    while IFS=$'\t' read -r ac_rc ac_vd ac_line; do
+      [ -n "${ac_rc:-}" ] || continue
+      rc_nonzero "$ac_rc" || continue
+      printf '%s' "$ac_vd" | grep -qiE '^[*`[:space:]]*BLOCKED\b' && continue
+      printf '%s' "$ac_vd" | grep -qiE '^[*`[:space:]]*FAIL\b' && continue
+      printf '%s' "$ac_vd" | grep -qiE '^[*`[:space:]]*(PASS|通过)' || continue
+      printf '%s' "$ac_line" | grep -qiE '线上|live|发布后|真站' || continue
+      fail "退出码非零（$ac_rc）却判 PASS，且该行涉及线上：判定] $ac_vd ｜ $ac_line——线上没验成写 BLOCKED，版本不符写 FAIL，不能判 PASS"
+      ac_mismatch=1
+    done <<EOF
+$ac_rows
+EOF
+  fi
+  if [ "$ac_mismatch" -eq 1 ]; then
+    gate_log "accept.verdict-rc-mismatch" FAIL "rc非零判PASS(线上)"
+  else
+    gate_log "accept.verdict-rc-mismatch" PASS "rc与判定一致"
   fi
 
   # 按标题名匹配，不按节号——节号会随报告实际章节数变化（r10 的报告有 7 节，

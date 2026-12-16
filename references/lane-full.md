@@ -169,7 +169,23 @@ eval "$(bash "$SKILL/scripts/ctx.sh" --need-plan "$RUN")" || exit
 echo "本轮依据 plan：$PLAN"
 ```
 
+**先领派发凭证（v2.11.0 起，派发前必做）**：
+
+```bash
+DID=$(bash "$SKILL/scripts/des.sh" dispatch "$RUN_R" --role impl --session "<主控会话id>") || exit 64
+echo "dispatch-id：$DID"
+```
+
+把这个 `$DID` **嵌进 agent prompt**，并写明「照抄到 `02-impl.md` 头部的 `dispatch-id:` 字段，不要自造」。
+引擎会拿它去 `runs/.dispatch-ledger.tsv`（任务目录之外、派发侧写）逐字比对；对不上就是「未在派发账本登记」。
+
+**返工轮强制换会话**：r2+ 的 `dispatch` 必须用一个**与上一轮不同的执行器会话**。
+`dispatch` 记的是派发事实，校验端比的是「上一轮 `03-accept.md` 的会话段」——
+同一会话连派 r1→r2 会被判「强制重新派发：换会话重派」。
+（**主控**会话不需要换：同一主控连派是两条独立记录，这正是 D14 的默认决策。）
+
 执行器读 plan 作为**唯一依据**。**返工轮（N≥2）额外规则**：唯一输入是 `$RUN_R/01-fixlist.md`；**显式禁止**读任何 `03-accept.md` / `03-accept.fix.md`（含历史轮次）。
+这条禁令原来只是提示词约定，实测 `esa-vocab-crossbook-daily` 的 r2/r3 impl 里已出现「验收器 / 03-accept」措辞——**v2.11.0 起由 `dispatch-id` 的会话比对提供机器证据**，不再只靠自觉。
 
 派完校验：
 
@@ -224,10 +240,12 @@ prompt 内嵌 **`references/acceptor.md` 全文 + `$PLAN` + `02-impl.md` + `03-t
 
 **关键**：验收器不看执行器的推理过程，只对比「plan 验收项」与「代码及测试实际结果」。**不采信 `03-test.md` 的自述**，必须自己复跑。
 
+**线上判定用三态（v2.11.0）**：线上探针跑不成（超时/DNS/5xx/未发布）写 `BLOCKED`，并在「一、」节写「线上项未验证」，结论随之判 FAIL。**不许写「线上不计通过」再判 PASS**——那是用 PASS 表达「没验」，引擎会直接判红。连不上自动重试 1 次（间隔 15s），仍不通才记 `BLOCKED`。
+
 ```bash
 eval "$(bash "$SKILL/scripts/ctx.sh" --need-plan "$RUN")" || exit
 bash "$SKILL/scripts/des.sh" verify --quiet accept "$RUN_R" || {
-  echo "验收报告不合格（结论非 PASS/FAIL 或含修法污染）" >&2; exit 1
+  echo "验收报告不合格（结论非 PASS/FAIL、含修法污染，或线上项用 PASS 带过未验证）" >&2; exit 1
 }
 ```
 
