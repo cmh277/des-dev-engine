@@ -32,7 +32,13 @@ here=$(cd "$(dirname "$0")" && pwd)
 #   v4  plan 加「接口接缝」子块；accept 加「退出码」列与「五轴抽查」（2.2.0）
 #   v5  03-test 加「反证探针」节（改坏点/变红项/恢复），仅结论 PASS 时硬查（2.8.0）
 #   v6  反证探针的「变红项」不许自认未变红（判末段），仅结论 PASS 时硬查（2.10.0）
-PLAN_FORMAT=6
+#   v7  02-impl 加 dispatch-id 必填字段（派发侧记账，返工强制换会话）（2.11.0）
+#
+# ⚠ v7 的门槛必须与 check_contract.sh 的 check_dispatch_id 门槛（-ge 7）同步。
+# 只改一边就是「门槛写了但没开」：新任务拿到 v6 → 不满足 >= 7 → 门禁走非严格
+# 分支 → 只打 [WARN]、退出码 0 → dispatch-id 想漏就漏，而账本记满 PASS。
+# 这条与 pitfalls 反复记的「空集通过是最常见的假绿」是同一类错误。
+PLAN_FORMAT=7
 
 die() { echo "ERROR: $*" >&2; exit 2; }
 # 用法错误的退出码是 64，与「目录已存在」(2) 严格区分。

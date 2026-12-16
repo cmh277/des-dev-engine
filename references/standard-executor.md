@@ -59,6 +59,7 @@
 # 实施记录：<任务名>
 
 requirement-sha256: <任务层 00-requirement.md 的真实 sha256>
+dispatch-id: <照抄主控 prompt 里给的那个 id>
 
 ## 一、改动清单
 | 文件 | 改动性质 | 行数变化 | 对应验收项 # |
@@ -74,6 +75,8 @@ requirement-sha256: <任务层 00-requirement.md 的真实 sha256>
 ```
 
 `requirement-sha256` 必填：`sha256sum "$RUN/00-requirement.md" | cut -d' ' -f1`。主控用它校验你读的是当前版需求。
+
+`dispatch-id` 必填（v7 起）：**照抄主控 prompt 给你的那个值，不要自造**。主控派发前跑过 `des.sh dispatch` 并记进引擎账本，引擎会逐字比对；对不上判「未在派发账本登记」。
 
 ## 输出格式：`03-test.md`
 

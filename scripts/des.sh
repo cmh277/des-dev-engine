@@ -160,7 +160,7 @@ record_impl_failure() { # $1=轮次目录 $2=环节
   fi
 }
 
-die_usage() { echo "用法: des.sh <verify|precheck|gate|verdict|status|next|route|lane-log|lane-stats|hygiene|hygiene-stats|attempts|reset-attempts|netcheck|stall|usage|gate-ledger> ..." >&2; exit 2; }
+die_usage() { echo "用法: des.sh <verify|precheck|gate|verdict|status|next|route|dispatch|lane-log|lane-stats|hygiene|hygiene-stats|attempts|reset-attempts|netcheck|stall|usage|gate-ledger> ..." >&2; exit 2; }
 
 # $1=退出码，默认 2（用法错误）。帮助主动请求时传 0，且输出走 stdout——
 # 否则 `des.sh --help | head` 会把正常输出当错误丢掉。
@@ -179,6 +179,10 @@ usage() {
                                     # 第二行 READ=该读的车道手册，第三行 HYGIENE=卫生判定
                                     # --lane 为用户显式指定；不可逆操作一律 full，不可覆盖
                                     # --hygiene/--why 必填：第 0.5 步判定不许跳过
+  des.sh dispatch <轮次目录> --role <impl|test|accept|plan> --session <主控会话id>
+                                    # 派发凭证：生成 d-<会话8位>-r<轮次>-<角色> 并记账
+                                    # **主控派发前跑它**，把输出嵌进 agent prompt；
+                                    # 幂等：同一轮同角色重复调用返回同一 id
   des.sh lane-log <lane> <任务名> <PASS|FAIL|ABORT> [备注]   # 车道账本记一行
   des.sh lane-stats                 # 车道账本分布统计
   des.sh hygiene <keep|new> <任务目录|-> "<理由>"            # 会话卫生判定（第 0.5 步）
@@ -619,8 +623,89 @@ cmd_route() {
 # 一个月后看这张表校准，不靠感觉。
 lane_ledger_path() { echo "${WORKBUDDY_RUNS_ROOT:-$HOME/.workbuddy/runs}/.lane-ledger.tsv"; }
 
+# ---------- 派发凭证（v2.11.0）----------
+#
+# 治的病：`02-impl.md` 里没有任何派发身份，「返工是另一个人做的」只靠
+# `lane-full.md` 的提示词约定。实测 esa-vocab-crossbook-daily 的 r2/r3 impl
+# 里已出现「验收器 / 03-accept」措辞——执行器读过上一轮验收报告，隔离事实上失效。
+#
+# **记账权在派发侧，不在执行器**。这是本项的关键，也是 v4.1 设计被推翻的原因：
+# 若让执行器在 header 自填 dispatch-id，那就是与病因同型的「自报字段、无人核对」
+# ——它随手写个不同前缀就绕过了「强制重新派发」，还会产出「已重新派发」的假绿。
+# 事实的提供方不能是被检验的那一方。
+#
+# 账本位置：`runs/` 根下（**任务目录之外**）。执行器想改它，得越界到引擎自有区，
+# 那是另一个性质的违规，且账本带时间戳、只追加。
+#
+# 格式：`d-<会话id8位>-r<轮次>-<角色>`，例 `d-19b169d2-r2-impl`。
+# 比随机串好：能直接追到「哪个会话的第几轮派了谁」，出问题时不用另查表。
+dispatch_ledger_path() { echo "${WORKBUDDY_RUNS_ROOT:-$HOME/.workbuddy/runs}/.dispatch-ledger.tsv"; }
+
+cmd_dispatch() { # $1=轮次目录 [--role impl|test] [--session <id>]
+  local dir=${1:-}
+  [ -n "$dir" ] || die_usage
+  shift
+  [ -d "$dir" ] || { echo "错误：轮次目录不存在 $dir" >&2; exit 64; }
+  local role="" session=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --role) need_val "$1" $#; role=${2:-}; shift 2 ;;
+      --session) need_val "$1" $#; session=${2:-}; shift 2 ;;
+      *) echo "错误：未知参数「$1」" >&2; exit 64 ;;
+    esac
+  done
+  case "$role" in impl|test|accept|plan) ;; *)
+    echo "错误：--role 只接受 impl/test/accept/plan，实收「$role」" >&2; exit 64 ;;
+  esac
+  # 会话 id 必填：没有它就退化成随机串，「哪一轮是谁派的」这条线索就断了。
+  [ -n "$session" ] || {
+    echo "错误：--session 必填（主控会话 id，用于生成可追溯的 dispatch-id）" >&2; exit 64; }
+
+  # 轮次号：目录名必须是 r<数字>。取不到就拒绝——用「当前时间」凑一个轮次号
+  # 会让账本与任务结构脱钩，跨轮比对（返工是否换会话）就无从下手。
+  local base round
+  base=$(basename "${dir%/}")
+  case "$base" in
+    r[0-9]*) round=${base#r} ;;
+    *) echo "错误：--轮次目录名必须是 r<数字>，实收「$base」" >&2; exit 64 ;;
+  esac
+
+  # 会话段：只取前 8 位有效字符，去掉非字母数字（UUID 里的 -），并统一小写，
+  # 避免「同一会话因大小写/分隔符差异被当成两个会话」。
+  local sess8
+  sess8=$(printf '%s' "$session" | tr -cd 'A-Za-z0-9' | cut -c1-8 | tr 'A-Z' 'a-z')
+  [ -n "$sess8" ] || { echo "错误：无法从 --session 提取有效字符「$session」" >&2; exit 64; }
+
+  local id="d-${sess8}-r${round}-${role}"
+  local f; f=$(dispatch_ledger_path)
+  mkdir -p "$(dirname "$f")" 2>/dev/null
+
+  # 幂等：同一轮同一角色重复调用返回同一 id、不重复记账。
+  # 为什么必须幂等：主控可能因重试/重派调用两次，若每次都记一行，
+  # 「返工会话是否不同」的比对会被同一条派发的重复行污染。
+  # 轮次目录按相对 runs/ 的路径记（绝对路径含用户名，换机器后不可比）。
+  local rel; rel=$(printf '%s' "${dir%/}" | sed "s|^${WORKBUDDY_RUNS_ROOT:-$HOME/.workbuddy/runs}/||")
+  if [ -s "$f" ]; then
+    local exist
+    exist=$(awk -F'\t' -v r="$rel" -v ro="$role" '$2==r && $4==ro {print $3; exit}' "$f" 2>/dev/null)
+    if [ -n "$exist" ]; then
+      echo "$exist"
+      return 0
+    fi
+  else
+    printf '时间\t轮次目录\tdispatch-id\t角色\n' > "$f" 2>/dev/null \
+      || { echo "错误：无法创建派发账本 $f" >&2; exit 1; }
+  fi
+
+  rel=$(printf '%s' "$rel" | tr '\t\n' '  ')
+  printf '%s\t%s\t%s\t%s\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$rel" "$id" "$role" >> "$f" \
+    || { echo "错误：无法写入派发账本 $f" >&2; exit 1; }
+  echo "$id"
+}
+
 cmd_lane_log() {
-  local lane=${1:-} task=${2:-} concl=${3:-} note=${4:-}
+  local lane=${1:-} task=${2:-} concl=${3:-} note=${4:-} rundir=${5:-}
   case "$lane" in fast|standard|full) ;; *)
     echo "错误：lane 只接受 fast/standard/full，实收「$lane」" >&2; exit 64 ;;
   esac
@@ -632,15 +717,26 @@ cmd_lane_log() {
   root=$(bash "$HERE/project_root.sh" 2>/dev/null) && proj=$(basename "$root")
   local f; f=$(lane_ledger_path)
   mkdir -p "$(dirname "$f")" 2>/dev/null
-  [ -s "$f" ] || printf '时间\t项目\t任务\t车道\t结论\t备注\n' > "$f" \
+  # 第 7 列 run_dir（v2.11.0，C4）：账本记的是任务**显示名**，产物目录记的是 slug，
+  # 实测 41 条账本 vs 41 个产物目录的**任务名交集为 0**
+  # （`GH-ES-DEV-1202` vs `GH-ES-DEV-1202-vocab-rank-header`），
+  # 两者无法交叉审计。补一列相对 runs/ 的路径，就能从账本直接跳到产物。
+  # 旧行（本列出现前写入的）留空不追改：只追加不改旧行，是账本能当证据的前提。
+  local hdr='时间\t项目\t任务\t车道\t结论\t备注\trun_dir'
+  [ -s "$f" ] || printf "$hdr\n" > "$f" \
     || { echo "错误：无法创建账本 $f" >&2; exit 1; }
   # tab 与换行会毁掉 TSV 的列结构，记账前一律压平（与 gate_ledger.sh 同款处理）
   task=$(printf '%s' "$task" | tr '\t\n' '  ')
   note=$(printf '%s' "$note" | tr '\t\n' '  ')
-  printf '%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$proj" "$task" "$lane" "$concl" "$note" >> "$f" \
+  # run_dir 归一化成相对 runs/ 的路径：绝对路径含用户名，换机器后不可比。
+  local rruns="${WORKBUDDY_RUNS_ROOT:-$HOME/.workbuddy/runs}"
+  if [ -n "$rundir" ]; then
+    rundir=$(printf '%s' "${rundir%/}" | sed "s|^${rruns}/||" | tr '\t\n' '  ')
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$proj" "$task" "$lane" "$concl" "$note" "${rundir:--}" >> "$f" \
     || { echo "错误：无法写入账本 $f" >&2; exit 1; }
-  echo "已记账：$lane / $task / $concl"
+  echo "已记账：$lane / $task / $concl${rundir:+ / $rundir}"
 }
 
 cmd_lane_stats() {
@@ -944,6 +1040,7 @@ case "$CMD" in
   next)    cmd_next    "$@" ;;
   route)      cmd_route      "$@" ;;
   lane-log)   cmd_lane_log   "$@" ;;
+  dispatch)   cmd_dispatch   "$@" ;;
   lane-stats) cmd_lane_stats "$@" ;;
   hygiene)       cmd_hygiene       "$@" ;;
   hygiene-stats) cmd_hygiene_stats "$@" ;;
