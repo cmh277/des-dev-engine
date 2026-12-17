@@ -28,7 +28,9 @@
 #      **不用 3**：3 被 `lane-full.md` 的 `stop-limit`（4 轮上限仍 FAIL）占着，
 #      两者调用方动作不同（4=停代理自己接手，3=交用户决策），共码会让主控
 #      看到 3 时分不清该不该自己动手。v2.11.2 起独立（P0-2）。
-#  64  参数错误 / 目录不存在
+#  64  参数错误 / 目录不存在 / **无法判定**
+#      「无法判定」指产物存在但一个都读不到 mtime（stat 全失败）。它与 4 必须分开：
+#      4 是「代理停了，去接手」，64 是「我这次没看成，去查环境」。v2.11.3 起（P1-3）。
 #
 # 已知边界（不假装没有）：
 #   - `touch` 会让装死的进程看起来活着：它只能证明「有人在写」，不能证明「写得对」。
@@ -69,6 +71,15 @@ done
 
 case "$WARN" in ''|*[!0-9]*) echo "错误：--warn 必须是非负整数，实收「$WARN」" >&2; exit 64 ;; esac
 case "$STOP" in ''|*[!0-9]*) echo "错误：--stop 必须是非负整数，实收「$STOP」" >&2; exit 64 ;; esac
+
+# WARN 必须 ≤ STOP（v2.11.3，P2-5）。孤立地看两个值都「合法」——都是非负整数，
+# 所以旧版放行，然后 WARN 区间被 STOP 挤掉：`--warn 30 --stop 10` 下任何静默
+# 都直接 STALL，warn 那一档等于不存在。**参数各自合法但组合无意义**这类错误
+# 最容易被逐项校验漏掉，必须在两个值都就位之后再判一次。
+if [ "$WARN" -gt "$STOP" ]; then
+  echo "错误：--warn（$WARN）不能大于 --stop（$STOP）——否则 WARN 区间不存在，静默一下就报 STALL" >&2
+  exit 64
+fi
 [ -n "$DIR" ] || { echo "用法：des.sh stall <轮次目录> [--warn 10] [--stop 25] [--json] [--record]" >&2; exit 64; }
 [ -d "$DIR" ] || { echo "错误：目录不存在 $DIR" >&2; exit 64; }
 DIR=$(cd "$DIR" && pwd -P)
@@ -89,10 +100,17 @@ max_when=""
 report=""
 
 if [ -n "$files" ]; then
+  # stat 成功计数：区分「没有产物」与「有产物但读不到」。
+  # 两者的 max_epoch 都会停在 0，但含义完全相反——前者是正常空轮次（用目录
+  # mtime 兜底），后者是**环境故障**。v2.11.2 不区分，实测 stat 全失败时输出
+  # 「静默 29958002 分钟」并判 STALL，主控会据此 TaskStop 一个还在正常干活的
+  # agent（P1-3）。诊断没做成 ≠ 代理停了，必须分流。
+  ok_cnt=0
   while IFS= read -r f; do
     [ -f "$f" ] || continue
     e=$(stat -c %Y "$f" 2>/dev/null) || continue
     case "$e" in ''|*[!0-9]*) continue ;; esac
+    ok_cnt=$((ok_cnt+1))
     name=$(basename "$f")
     when=$(stat -c %y "$f" 2>/dev/null | cut -c1-16)
     report="$report$e	$name	$when
@@ -101,6 +119,12 @@ if [ -n "$files" ]; then
   done <<EOF
 $files
 EOF
+  if [ "$ok_cnt" -eq 0 ]; then
+    echo "错误：产物存在但一个都读不到 mtime（stat 全失败），本次停滞判定无效" >&2
+    echo "      目录：$DIR" >&2
+    echo "      这不是停滞——是环境读不了盘。先查磁盘/权限/stat 是否被顶替，不要 TaskStop。" >&2
+    exit 64
+  fi
 else
   # 空轮次：用目录自身 mtime 兜底，否则会算出一个荒谬的「静默几十年」。
   max_epoch=$(stat -c %Y "$DIR" 2>/dev/null || echo 0)
@@ -124,9 +148,23 @@ last_when="$max_when"
 eff_stop=$STOP
 relax_note=""
 if [ -f "$DIR/.expect-long" ]; then
-  mins=$(grep -m1 -iE '^[[:space:]]*minutes[[:space:]]*=' "$DIR/.expect-long" 2>/dev/null \
-    | sed -E 's/^[^=]*=[[:space:]]*//' | tr -dc '0-9')
-  if [ -n "$mins" ]; then
+  # 取值**不做字符过滤**：v2.11.2 用 `tr -dc '0-9'` 洗数字，把 `minutes=-30`
+  # 洗成了「30」，于是负数被当成正数采信，有效阈值从 25 抬到 35，
+  # 把本该 STALL/rc=4 的现场降成 WARN/rc=0（P1-2）。
+  # 方向错在「漏报停滞」——正是这套工具最不该错的方向，所以改为**先验格式**：
+  # 只有纯数字才算声明，其余一律判定为非法并显式说出被忽略的值。
+  # 降级到默认阈值只会更吵、不会漏报，失败方向是安全的。
+  mins_raw=$(grep -m1 -iE '^[[:space:]]*minutes[[:space:]]*=' "$DIR/.expect-long" 2>/dev/null \
+    | sed -E 's/^[^=]*=[[:space:]]*//; s/[[:space:]]*$//' | tr -d '\r')
+  if [ -n "$mins_raw" ]; then
+    case "$mins_raw" in
+      *[!0-9]*)
+        relax_note=".expect-long 声明无效（minutes=${mins_raw}），已忽略并按默认阈值 ${eff_stop} 判"
+        mins_raw="" ;;
+    esac
+  fi
+  if [ -n "$mins_raw" ]; then
+    mins=$mins_raw
     cand=$((mins + 5))
     if [ "$cand" -gt "$eff_stop" ]; then
       eff_stop=$cand

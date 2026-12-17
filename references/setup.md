@@ -59,5 +59,5 @@ bash "$SKILL/scripts/prune.sh" --remove <项目>/<任务> [--confirm] # 预览�
 | `3` | 4 轮上限仍 FAIL | `lane-full.md` 的 `stop-limit` | 停下交用户 |
 | `4` | 停滞：产物静默 ≥ 阈值 | `stall.sh`（`des.sh stall`） | 允许 `TaskStop` 后主控自己接手 |
 | `5` | 产物缺失或为空 | `require_artifact.sh` | 重派该 agent |
-| `64` | 参数非法 / 路径在禁区 | `ctx.sh`、`project_root.sh`、`new_run.sh`、`des.sh` | 改参数或换启动目录 |
+| `64` | 参数非法 / 路径在禁区 / 无法判定 | `ctx.sh`、`project_root.sh`、`new_run.sh`、`des.sh`；`stall.sh` 的 `--warn > --stop` 与「产物存在但 mtime 全读不到」 | 改参数或换启动目录；`stall` 返回 64 是**环境读不了盘，不是停滞**，别 `TaskStop` |
 | `65` | 车道手册缺失 | `des.sh route`（`references/lane-*.md` 读不到） | 查手册是否被误删；拆分后三本必须齐全 |

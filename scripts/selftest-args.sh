@@ -22,6 +22,10 @@ set -uo pipefail
 
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
 TIMEOUT=5
+
+# bash 的绝对路径：P1-3 判据要把一个假的 stat 目录塞到 PATH 最前面，
+# 那里没有 bash，`exec bash` 会 127。用绝对路径绕开自己的 PATH 污染。
+SELF_BASH=$(command -v bash)
 VERBOSE=0
 [ "${1:-}" = "-v" ] && VERBOSE=1
 
@@ -141,8 +145,75 @@ else
 fi
 run_case "stall 正常态 → rc=0" 0 bash "$HERE/stall.sh" "$SILENTDIR"
 
+# ---- 四之二、阈值与声明的边界（v2.11.3：P1-2 / P2-5 / P1-3）----
+#
+# 三条都是「参数或环境异常时安静地给出错误结论」，比崩溃危险：
+#
+# P1-2 `minutes=-30` → `tr -dc '0-9'` 把负号吞掉，反被当成**正 30**，
+#      有效阈值从 25 抬到 35，把本该 STALL/rc=4 降成 WARN/rc=0。
+#      方向是「漏报停滞」，正好是这套工具最不该错的方向。
+# P2-5 `--warn 30 --stop 10` 不报错 → 任何静默都直接 STALL，WARN 区间消失。
+# P1-3 产物 stat 全失败 → max_epoch 留 0 → 「静默 29958002 分钟」假冒 STALL，
+#      而真相是「读不到」，两者处置完全相反（前者 TaskStop，后者改环境）。
+#
+# 判据写法：夹具目录回拨 30 分钟，默认 --stop 25 下**必然** STALL。
+# 于是「rc=0」只能来自声明被错误采信，「rc=4」才说明声明被正确忽略。
+echo
+echo "四之二、阈值与声明边界：非法值不许悄悄改变结论"
+
+BADECL=$(mktemp -d "$WORKBUDDY_RUNS_ROOT/badecl.XXXXXX")
+printf '产物（造样张用）\n' > "$BADECL/01-plan.md"
+printf 'minutes=-30\n' > "$BADECL/.expect-long"
+touch -d '30 minutes ago' "$BADECL/01-plan.md" "$BADECL" 2>/dev/null
+
+_bad_min=$(( ($(date +%s) - $(stat -c %Y "$BADECL/01-plan.md" 2>/dev/null || echo 0)) / 60 ))
+if [ "$_bad_min" -ge 28 ]; then
+  # 负数必须被忽略 → 回落默认 25 → 仍然 STALL
+  run_case "P1-2 minutes=-30 被忽略，仍判 STALL → rc=4" 4 bash "$HERE/stall.sh" "$BADECL"
+  _bout=$(bash "$HERE/stall.sh" "$BADECL" 2>&1)
+  if printf '%s' "$_bout" | grep -q '声明无效'; then
+    ok_case "P1-2 非法声明有显式提示（不再静默吞掉）"
+  else
+    fail_case "P1-2 非法声明被静默忽略，输出里没有「声明无效」：$(printf '%s' "$_bout" | sed -n '3p')"
+  fi
+else
+  fail_case "P1-2 判据无法执行：现场回拨失败（静默仅 ${_bad_min} 分钟）"
+fi
+
+# P2-5 WARN > STOP 逻辑倒挂：必须在**跑之前**拒绝，而不是给出一个荒唐的判定
+run_case "P2-5 --warn 30 --stop 10 → rc=64" 64 \
+  bash "$HERE/stall.sh" "$BADECL" --warn 30 --stop 10
+run_case "P2-5 --warn 与 --stop 相等仍合法 → rc=0" 0 \
+  bash "$HERE/stall.sh" "$SILENTDIR" --warn 10 --stop 10
+
+# P1-3 stat 全失败：用一个只 `exit 1` 的假 stat 顶在前面。
+# 期望 64（「没判定成」），绝不是 4（「判成停滞」）——后者会让主控 TaskStop
+# 一个还在正常工作的 agent。
+#
+# **坑（实测）**：`mktemp -d` 在 Git Bash 下返回 `C:/...` 形式，直接拼进 PATH
+# bash 解析不到，假 stat 根本不会被执行，判据就会「绿得没有意义」。
+# 必须 `cd ... && pwd -P` 转成 `/c/...` 的 POSIX 形式。下面还加了反证：
+# 断言假 stat **确实**顶替成功，否则宁可红在这一条上说明原因。
+# **坑二（实测）**：`timeout 5 env VAR=x cmd` 在本机 Git Bash 下**静默丢弃**
+# 输出与退出码（连 `env FOO=bar bash -c 'echo hi; exit 7'` 都返回 rc=0 且无输出）。
+# 换成 `bash -c 'PATH=...; exec ...'` 的前置赋值写法才可靠。
+FAKESTAT=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/des-fakestat.XXXXXX")" && pwd -P)
+printf '#!/usr/bin/env bash\nexit 1\n' > "$FAKESTAT/stat"
+chmod +x "$FAKESTAT/stat"
+if PATH="$FAKESTAT:$PATH" bash -c 'stat -c %Y / >/dev/null 2>&1'; then
+  fail_case "P1-3 判据无法执行：假 stat 没有真正顶替（PATH=$FAKESTAT 未生效）"
+else
+  # PATH 用位置参数传进去再展开：写成 `PATH='$FAKESTAT:$PATH'` 会被单引号
+  # 锁死，内层 bash 收到的是一段字面量 `$PATH`，于是 dirname/ls 全都找不到。
+  run_case "P1-3 stat 全失败 → rc=64（不是假冒 STALL）" 64 \
+    bash -c 'PATH="$1:$PATH"; export PATH; exec "$2" "$3" "$4"' _ \
+    "$FAKESTAT" "$SELF_BASH" "$HERE/stall.sh" "$BADECL"
+fi
+rm -rf "$FAKESTAT" 2>/dev/null
+rm -rf "$HERE/.tmp-fakestat" 2>/dev/null
+
 rm -rf "$WORKBUDDY_RUNS_ROOT" 2>/dev/null
-unset WORKBUDDY_RUNS_ROOT STALLDIR SILENTDIR
+unset WORKBUDDY_RUNS_ROOT STALLDIR SILENTDIR BADECL
 
 # ---- 五、--help 不许把代码当帮助打印出来（v2.11.2）----
 #

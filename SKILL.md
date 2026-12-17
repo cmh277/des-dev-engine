@@ -5,7 +5,7 @@ display_name: 开发引擎 DES
 display_name_en: DES Dev Engine
 description_zh: 按风险自动分车道，需求、方案、实现、测试、验收隔离执行，契约由脚本强制，全绿须附反证探针。
 description_en: Risk-tiered three-lane delivery workflow with isolated requirement, plan, implement, test and acceptance stages, enforced by scripts.
-version: "2.11.2"
+version: "2.11.3"
 author: cmh277
 license: MIT
 agent_created: true
@@ -227,13 +227,17 @@ bash "$SKILL/scripts/des.sh" stall "$RUN/r1" --json   # 机器可判，供脚本
 | `SILENT`（< 10 分钟） | 0 | 继续等，别问 |
 | `WARN`（10–25 分钟） | 0 | **只表示该开始怀疑**，再等一个窗口，不许据此动手 |
 | `STALL`（≥ 25 分钟） | 4 | 允许 `TaskStop` 后自己接手 |
+| 读不到任何 mtime | 64 | **不是停滞**，是环境读不了盘。查磁盘/权限，别 `TaskStop` |
 
 判据是产物（`*.md` + `.verified` + `.attempts`）的**最大 mtime**，**不含** `.expect-long`（豁免声明是我们自己写的）与 `04-usage.md`（收尾才写）。`des.sh status` 的最后一轮会顺带显示「静默 N 分钟」，超过 10 分钟才出现。
+
+两个边界（v2.11.3 起有判据守着）：`--warn` 不得大于 `--stop`（否则 WARN 那档等于不存在）；`.expect-long` 里只认**纯数字**的 `minutes=N`，`-30` 或 `abc` 一律判定无效并显式说出被忽略的值——旧版用 `tr -dc '0-9'` 洗数字，会把 `-30` 洗成「30」反而放宽阈值，方向错在漏报停滞。
 
 **计划内的长任务**（跑全量判据之类）派发前先声明，否则会被误报停顿：
 
 ```bash
 echo "minutes=40" > "$RUN/r1/.expect-long"     # 有效阈值自动放宽到 max(25, 40+5)=45
+                                               # 只认纯数字；-40 或 abc 会被判无效并回落 25
 ```
 
 标记由**主控**写、不交给执行器写——1.4.0 的教训是「依赖执行者写标记，漏写=门禁永久失效」；而这里漏写的后果只是误报（吵），不是漏报（静默），失败方向是安全的。
