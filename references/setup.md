@@ -56,6 +56,8 @@ bash "$SKILL/scripts/prune.sh" --remove <项目>/<任务> [--confirm] # 预览�
 | `0` | 成功 / 契约全过 | 全部脚本 | 继续 |
 | `1` | 校验不通过 / 门禁拦截 | `check_contract.sh`、`des.sh`、`prune.sh` | 读报错，修产物或换参数 |
 | `2` | 用法错误 / 目录已存在 | `des.sh`、`new_run.sh`、`check_contract.sh` | 改参数 |
-| `3` | 4 轮上限仍 FAIL | 分支判定 | 停下交用户 |
+| `3` | 4 轮上限仍 FAIL | `lane-full.md` 的 `stop-limit` | 停下交用户 |
+| `4` | 停滞：产物静默 ≥ 阈值 | `stall.sh`（`des.sh stall`） | 允许 `TaskStop` 后主控自己接手 |
 | `5` | 产物缺失或为空 | `require_artifact.sh` | 重派该 agent |
 | `64` | 参数非法 / 路径在禁区 | `ctx.sh`、`project_root.sh`、`new_run.sh`、`des.sh` | 改参数或换启动目录 |
+| `65` | 车道手册缺失 | `des.sh route`（`references/lane-*.md` 读不到） | 查手册是否被误删；拆分后三本必须齐全 |

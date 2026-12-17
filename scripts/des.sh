@@ -191,7 +191,7 @@ usage() {
   des.sh reset-attempts <轮次目录>  # 手动清零（确认要再给机会时用）
   des.sh netcheck [--log-only]      # 网络故障诊断（任务中断后查是不是网络问题）
   des.sh stall <轮次目录> [--warn 10] [--stop 25] [--json] [--record]
-                                    # 停滞诊断：产物静默多久（0=SILENT/WARN，3=STALL）
+                                    # 停滞诊断：产物静默多久（0=SILENT/WARN，4=STALL）
   des.sh usage <estimate|record|set|show|ledger> ...   # token 用量统计
 EOF
   exit "$code"

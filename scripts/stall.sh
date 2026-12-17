@@ -24,7 +24,10 @@
 #
 # 退出码：
 #   0  SILENT / WARN —— 继续等。WARN 只表示「该开始怀疑」，**不许**据此 TaskStop
-#   3  STALL —— 允许 TaskStop 后主控接手（复用「该停下交人」的码，不新增）
+#   4  STALL —— 允许 TaskStop 后主控接手
+#      **不用 3**：3 被 `lane-full.md` 的 `stop-limit`（4 轮上限仍 FAIL）占着，
+#      两者调用方动作不同（4=停代理自己接手，3=交用户决策），共码会让主控
+#      看到 3 时分不清该不该自己动手。v2.11.2 起独立（P0-2）。
 #  64  参数错误 / 目录不存在
 #
 # 已知边界（不假装没有）：
@@ -56,7 +59,9 @@ while [ $# -gt 0 ]; do
     --stop)   need_val --stop "$#"; STOP=${2:-25}; shift 2 ;;
     --json)   JSON=1; shift ;;
     --record) RECORD=1; shift ;;
-    -h|--help) sed -n '2,40p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    # 帮助取「第 2 行到 set 行之前」——不写死行号：v2.11.2 加三行注释时
+    # 写死的 '2,40p' 就把 `set -uo pipefail` 当帮助打印了出来。
+    -h|--help) sed -n '2,/^set -uo pipefail$/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "未知参数：$1" >&2; exit 64 ;;
     *)  DIR=$1; shift ;;
   esac
@@ -133,7 +138,7 @@ if [ -f "$DIR/.expect-long" ]; then
 fi
 
 if [ "$silence" -ge "$eff_stop" ]; then
-  verdict=STALL; rc=3
+  verdict=STALL; rc=4
 elif [ "$silence" -ge "$WARN" ]; then
   verdict=WARN; rc=0
 else

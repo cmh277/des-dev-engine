@@ -39,7 +39,8 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --log-only) LOG_ONLY=1; shift ;;
     --minutes)  need_val --minutes "$#"; MINUTES=${2:-30}; shift 2 ;;
-    -h|--help)  sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    # 帮助取「第 2 行到 set 行之前」——不写死行号，加注释不会再越界打出代码。
+    -h|--help)  sed -n '2,/^set -uo pipefail$/p' "${BASH_SOURCE[0]}" | sed '$d' | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "未知参数：$1" >&2; exit 2 ;;
   esac
 done

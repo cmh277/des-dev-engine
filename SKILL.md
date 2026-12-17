@@ -5,7 +5,7 @@ display_name: 开发引擎 DES
 display_name_en: DES Dev Engine
 description_zh: 按风险自动分车道，需求、方案、实现、测试、验收隔离执行，契约由脚本强制，全绿须附反证探针。
 description_en: Risk-tiered three-lane delivery workflow with isolated requirement, plan, implement, test and acceptance stages, enforced by scripts.
-version: "2.11.1"
+version: "2.11.2"
 author: cmh277
 license: MIT
 agent_created: true
@@ -226,7 +226,7 @@ bash "$SKILL/scripts/des.sh" stall "$RUN/r1" --json   # 机器可判，供脚本
 |---|:--:|---|
 | `SILENT`（< 10 分钟） | 0 | 继续等，别问 |
 | `WARN`（10–25 分钟） | 0 | **只表示该开始怀疑**，再等一个窗口，不许据此动手 |
-| `STALL`（≥ 25 分钟） | 3 | 允许 `TaskStop` 后自己接手 |
+| `STALL`（≥ 25 分钟） | 4 | 允许 `TaskStop` 后自己接手 |
 
 判据是产物（`*.md` + `.verified` + `.attempts`）的**最大 mtime**，**不含** `.expect-long`（豁免声明是我们自己写的）与 `04-usage.md`（收尾才写）。`des.sh status` 的最后一轮会顺带显示「静默 N 分钟」，超过 10 分钟才出现。
 

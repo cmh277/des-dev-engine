@@ -108,6 +108,61 @@ run_case "route --lane slow → 64" 64 \
 run_case "route 未知参数 → 64" 64 \
   bash "$HERE/des.sh" route --files 1 --bogus
 
+# ---- 四、停滞退出码独立（v2.11.2，P0-2）----
+#
+# 为什么要独立成一个码：改前 `STALL` 与 `lane-full.md:258` 的 `stop-limit`
+# 都是 `exit 3`。调用方拿到 3 无法区分「代理停了、可以 TaskStop 后接手」和
+# 「4 轮耗尽、必须交用户决策」——两种动作完全不同却共用一个码。
+#
+# 这两条判据是**唯一**守着这件事的东西：删掉它们，把 rc=4 改回 3 不会有
+# 任何判据变红，改动会在下次重构里静默丢失。
+#
+# 按 N-1 教训设隔离根：stall 默认不写账本（--record 关），但不能靠这个假设。
+export WORKBUDDY_RUNS_ROOT=$(mktemp -d "${TMPDIR:-/tmp}/des-stall-self.XXXXXX")
+STALLDIR=$(mktemp -d "$WORKBUDDY_RUNS_ROOT/stalled.XXXXXX")
+SILENTDIR=$(mktemp -d "$WORKBUDDY_RUNS_ROOT/silent.XXXXXX")
+
+echo
+echo "四、停滞退出码：STALL 必须独享 4"
+
+# 停滞现场：产物回拨 40 分钟（默认 --stop 25，40 ≥ 25 必判 STALL）。
+# 目录 mtime 一起回拨，否则空目录兜底逻辑会取到「刚刚」。
+printf '产物（造样张用，内容不重要）\n' > "$STALLDIR/01-plan.md"
+touch -d '40 minutes ago' "$STALLDIR/01-plan.md" 2>/dev/null
+touch -d '40 minutes ago' "$STALLDIR" 2>/dev/null
+
+# 现场自检：回拨没生效时判据会「绿得没有意义」（实际测的是正常态）。
+# 宁可红在这一条上说明原因，也不要放一条永远通过的空判据。
+_stall_min=$(( ($(date +%s) - $(stat -c %Y "$STALLDIR/01-plan.md" 2>/dev/null || echo 0)) / 60 ))
+if [ "$_stall_min" -ge 30 ]; then
+  run_case "stall 停滞态 → rc=4" 4 bash "$HERE/stall.sh" "$STALLDIR"
+else
+  fail_case "stall 停滞态判据无法执行：现场回拨失败（静默仅 ${_stall_min} 分钟）——本机 touch -d 不可用？"
+fi
+run_case "stall 正常态 → rc=0" 0 bash "$HERE/stall.sh" "$SILENTDIR"
+
+rm -rf "$WORKBUDDY_RUNS_ROOT" 2>/dev/null
+unset WORKBUDDY_RUNS_ROOT STALLDIR SILENTDIR
+
+# ---- 五、--help 不许把代码当帮助打印出来（v2.11.2）----
+#
+# 病根：帮助范围靠 `sed -n '2,Np'` 的**行号**锚定，加几行注释就静默越界。
+# `prune.sh` 已实际越界过（把 SCRIPT_DIR / runs_root / confirm 当成帮助打印），
+# `stall.sh` 加了 3 行退出码注释后也越界。两处都不报错——只是多印几行，
+# 而这种缺陷没人会注意到，所以必须有机器守着。
+#
+# 判定：帮助输出里不许出现赋值语句或 `set -` 这类**代码特征**。
+# 不验具体行数、不验具体文案：以后改帮助内容不该被这条拦住。
+for _s in stall prune netcheck; do
+  _hout=$(bash "$HERE/$_s.sh" --help 2>&1)
+  if printf '%s' "$_hout" | grep -qE '^[A-Za-z_][A-Za-z0-9_]*=|^set -|^\$\('; then
+    fail_case "$_s.sh --help 越界打出代码（帮助区间又漂了）：$(printf '%s' "$_hout" | grep -E '^[A-Za-z_][A-Za-z0-9_]*=|^set -' | head -1)"
+  else
+    ok_case "$_s.sh --help 只含帮助文本（无代码越界）"
+  fi
+done
+unset _s _hout
+
 # ---------------------------------------------------------------
 # 版本门槛一致性自检（v2.11.0）
 #

@@ -35,7 +35,9 @@ while [ $# -gt 0 ]; do
     --remove-stale) mode="remove-stale" ;;
     --older-than) shift; [ $# -gt 0 ] || { echo "ERROR: --older-than 需要天数" >&2; exit 64; }; older=$1 ;;
     --confirm) confirm=1 ;;
-    -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
+    # 帮助取「第 2 行到 set 行之前」——不写死行号：原 '2,25p' 已越界，
+    # 把 SCRIPT_DIR / runs_root / confirm 当帮助打印了出来。
+    -h|--help) sed -n '2,/^set -uo pipefail$/p' "$0" | sed '$d'; exit 0 ;;
     *) echo "ERROR: 未知参数 $1" >&2; exit 64 ;;
   esac
   shift
